@@ -1,0 +1,64 @@
+version: 1
+name: jobforge
+policy_documents:
+  - AGENTS.md
+  - CLAUDE.md
+  - openspec/AGENTS.md
+  - openspec/project.md
+overrides: []
+checks:
+  - id: go-vet
+    argv: [go, vet, ./...]
+    scope: ["**/*.go", go.mod, go.sum]
+    phase: before_review
+    required: false
+    timeout: 600
+    covers: ["**/*.go"]
+    coverage_inputs:
+      go.mod: 8708a4e12478e15a5773eb5f27c56043f6a2db47ddca451a5baa69c0676b339c
+  - id: unit-tests
+    argv: [go, test, -v, ./test/unit]
+    scope: ["**/*.go", go.mod, go.sum]
+    phase: after_review
+    required: true
+    timeout: 900
+    covers: ["test/unit/*_test.go"]
+    excludes: ["pkg/**/*_test.go", "test/integration/**"]
+    coverage_inputs: {}
+  - id: ci-tests
+    scope: ["**/*.go", go.mod, go.sum]
+    required: true
+    covers: ["**/*_test.go"]
+    coverage_inputs: {}
+    ci:
+      workflow: .github/workflows/ci.yml
+      job: Test and Lint
+      steps: [Run tests]
+  - id: golangci-lint
+    scope: ["**/*.go"]
+    phase: before_review
+    required: false
+    covers: ["**/*.go"]
+    coverage_inputs: {}
+    ci:
+      workflow: .github/workflows/ci.yml
+      job: Test and Lint
+      steps: [Run linter]
+  - id: gosec
+    scope: ["**/*.go"]
+    required: false
+    covers: ["**/*.go"]
+    coverage_inputs: {}
+    ci:
+      workflow: .github/workflows/ci.yml
+      job: Test and Lint
+      steps: [Security scan]
+  - id: integration-tests
+    scope: ["**/*.go", go.mod, go.sum]
+    required: false
+    covers: ["test/integration/*_test.go"]
+    coverage_inputs: {}
+    ci:
+      workflow: .github/workflows/ci.yml
+      job: Integration Tests
+      steps: [Run integration tests]

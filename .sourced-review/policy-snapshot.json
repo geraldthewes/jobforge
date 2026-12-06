@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "documents": [
+    {
+      "path": "AGENTS.md",
+      "scope": [
+        "**"
+      ],
+      "references": [
+        "openspec/AGENTS.md"
+      ],
+      "sha256": "98937111944378f074f31608340066abad87b15de8fc37defc41f4735c0688ca",
+      "rules": {
+        "jf.openspec-managed-block": "996792e1fa27bb4e991d9b8ef491bee9566fccfb52f3d441fb48a41a82d42585"
+      }
+    },
+    {
+      "path": "CLAUDE.md",
+      "scope": [
+        "**"
+      ],
+      "references": [
+        "openspec/AGENTS.md"
+      ],
+      "sha256": "1101caa6acae8da1d01371d893c38e76c34c78792a318f22fad628d2f088f91d",
+      "rules": {
+        "jf.buildah-rootless": "5ec3fb8abb409f8fcda50a9bf1ec8868b490975f6cebf4ee9a59b13e3b9b59c6",
+        "jf.design-considerations": "c620156f636c879641418d649f062201ecefb48fbb2646ca835c7294401b0374",
+        "jf.go-key-libraries": "8f8f6c7168466a84e1066dd76bb2fd5c9862dcdd7145a374c018bad57e1302d9",
+        "jf.jobspec-doc-current": "831b6bf47dd54ad004bcb3f76f5ecabdc9698d494403956e49b5fb27759fa355",
+        "jf.no-localhost-testing": "d76d48582212335952adfd05f31a7d556e31976cce98d8af4474210da0514988",
+        "jf.patch-version-increment": "238b2021fb445b0cb507e01508631ac5ce4ce223a569aea4b02e9db1349adea8",
+        "jf.readme-current": "abdea1a612a6e8f9bf585ca6773ca470a0c43ec4b8a53b2b2cd9320860332e32",
+        "jf.secrets-via-vault": "0d3ea79d2a8ef7bee80b785fda85498e37af0a98bd7e58afefd2b70e32a9ec5a",
+        "jf.service-job-in-terraform": "3d2ad7ad8eefc752079f4195ab96e8d05ddfdad1cd2b26dc32690e676c8b8d9b",
+        "jf.stateless-server": "2c7bf88698baadaa19acb1c3e5d30b85aa03063e2824f909693f73913e3a160a",
+        "jf.test-before-commit": "6460b8c7c73ea93a5a671d6b848c16defeb2d725884dd51333783b5b6c977e1f",
+        "jf.testing-strategy": "6b94f68cadbfaae464df7a8ff3a476c1927908fe16dea5703aee33ed31c47557",
+        "jf.validate-job-config": "6c032cb5fb75c9be754e0dba3b7a6234aa41bafe49dd1b4df020cf5e84775c5a"
+      }
+    },
+    {
+      "path": "openspec/AGENTS.md",
+      "scope": [
+        "**"
+      ],
+      "references": [
+        "openspec/project.md"
+      ],
+      "sha256": "7e46a546769498c75827cf25577d17427048fa3c068c30deb06b2ac1536a3248",
+      "rules": {
+        "jf.openspec-approval-gate": "2d13f8e057dab42947473c9608ecfe856fa0cdb0beaf6aa218c8d3b68dc93347",
+        "jf.openspec-archive": "f6a94075b737ec3c0d7438a301c5b5ebf5383b2157e13cfa75d011fe3cee8d92",
+        "jf.openspec-authoring-conventions": "adbeb596e0deb269bacda4770d37d4db240acb8760e7b26c827ddd0bc932edaf",
+        "jf.openspec-change-id": "c0d7b04f424e1525fdf07c57c494b42fdfe3a716af6e70f39f38b3c76c1cdfc8",
+        "jf.openspec-change-layout": "2543b2a3319d755877e068b08dfa3bb6facb50e00405ad3e8349f0a386153f6b",
+        "jf.openspec-delta-format": "5c0500e2d8654dd34dbf4d231e1ad70c6a9a4e294d8fdc39832cc9f52f8e5924",
+        "jf.openspec-modified-full-text": "c2e3774b61e45f89802660730271d01ee678e89a17694e93603ad337d0391212",
+        "jf.openspec-normative-wording": "0bb17267e45e170cb063df103d0ae0550b874252caef5ab9893fad0a45051bcd",
+        "jf.openspec-proposal-required": "d15c562ba023cf7cef02a37e2c6b28051e9f67893d14a54532db303fcf7fbdde",
+        "jf.openspec-tasks-complete": "0b557aef709be7e6503aa45d0020eea0114b01d104c21459b86e8b867b06cf01",
+        "jf.openspec-validate-strict": "3bc9a43602c235876cf057b6e4099c3647c54cd6ec22e7da544985e6e5cb3243",
+        "jf.simplicity-first": "e47329288890c5ca95ce7995a7c6e00f78c03f849352a293676db84f96f20adb"
+      }
+    },
+    {
+      "path": "openspec/project.md",
+      "scope": [
+        "**"
+      ],
+      "references": [],
+      "sha256": "ef6a55724e79d374902ef2c513073301ee6353dae51b4372f47dcafa6791d916",
+      "rules": {
+        "jf.architecture-patterns": "ac7183370a6b685d5db56977678faceac266fe7283ad0710a4910a7c3a72510f",
+        "jf.git-workflow": "3c40a7c4a7d6775760d42ee13ef284bab818996f66704c597222db90085dee49",
+        "jf.go-code-style": "91f2f3e03acb8e6f0f29e66301b1ba7f99e05199cbd349f63c3f36714126935e",
+        "jf.kill-via-endpoint": "421221d0162ca5efea8231b521fff5806782cf43ed85c286f28190929f26f322"
+      }
+    }
+  ]
+}
