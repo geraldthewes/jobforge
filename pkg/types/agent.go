@@ -47,7 +47,9 @@ type AgentConfig struct {
 }
 
 // FollowUpBuildConfig submits an independent build job after the agent pushes a branch.
-// The follow-up is skipped when the Dockerfile is not present in the checkout.
+// It repeats the build-job fields that follow-up needs so an agent request can omit
+// them until that build is submitted. The follow-up is skipped when the Dockerfile
+// is not present in the checkout.
 type FollowUpBuildConfig struct {
 	Enabled                 bool              `json:"enabled,omitempty" yaml:"enabled,omitempty"`
 	DockerfilePath          string            `json:"dockerfile_path,omitempty" yaml:"dockerfile_path,omitempty"`

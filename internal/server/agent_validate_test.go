@@ -69,6 +69,70 @@ func TestValidateAgentJob(t *testing.T) {
 	}
 }
 
+func TestValidateAgentJobRejects(t *testing.T) {
+	t.Run("credentials in repo_url", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.RepoURL = "https://user:s3cret@github.com/example/service.git"
+		err := validateJobConfig(cfg)
+		if err == nil || !strings.Contains(err.Error(), "credentials") {
+			t.Fatalf("error = %v, want credentials rejection", err)
+		}
+	})
+	t.Run("output provider", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Output.Provider = "gitlab"
+		if err := validateJobConfig(cfg); err == nil {
+			t.Fatal("expected output.provider to be rejected")
+		}
+	})
+	t.Run("review provider", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Review.Connection.Provider = "vertex"
+		if err := validateJobConfig(cfg); err == nil {
+			t.Fatal("expected review provider to be rejected")
+		}
+	})
+	t.Run("custom cli requires command", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Agent.CLI = "codex"
+		if err := validateJobConfig(cfg); err == nil || !strings.Contains(err.Error(), "command_template") {
+			t.Fatalf("error = %v, want command_template", err)
+		}
+	})
+	t.Run("follow-up image", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Agent.FollowUpBuild = &types.FollowUpBuildConfig{Enabled: true, RegistryURL: "registry.example/service"}
+		if err := validateJobConfig(cfg); err == nil || !strings.Contains(err.Error(), "image_name") {
+			t.Fatalf("error = %v, want image_name", err)
+		}
+	})
+	t.Run("follow-up registry", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Agent.FollowUpBuild = &types.FollowUpBuildConfig{Enabled: true, ImageName: "service"}
+		if err := validateJobConfig(cfg); err == nil || !strings.Contains(err.Error(), "registry_url") {
+			t.Fatalf("error = %v, want registry_url", err)
+		}
+	})
+	t.Run("negative timeout", func(t *testing.T) {
+		cfg := validAgentConfig()
+		neg := types.FlexibleDuration(-time.Minute)
+		cfg.Agent.Timeout = &neg
+		err := validateJobConfig(cfg)
+		if err == nil || !strings.Contains(err.Error(), "must not be negative") {
+			t.Fatalf("error = %v, want negative timeout rejection", err)
+		}
+	})
+	t.Run("zero timeout uses default", func(t *testing.T) {
+		cfg := validAgentConfig()
+		zero := types.FlexibleDuration(0)
+		cfg.Agent.Timeout = &zero
+		cfg.Agent.StepTimeout = &zero
+		if err := validateJobConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestValidateExampleAgentYAML(t *testing.T) {
 	cfg, err := config.LoadJobConfigFromYAML("../../examples/agent-job.yaml")
 	if err != nil {

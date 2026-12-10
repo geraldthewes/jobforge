@@ -90,7 +90,7 @@ SUBMIT-JOB OPTIONS:
                             (non-interactive mode for CI/CD pipelines)
 
 GET-LOGS OPTIONS:
-  --phase <phase>           Get logs for specific phase only (build, test, or publish)
+  --phase <phase>           Get logs for specific phase only (build, test, publish, or agent)
                             If not specified, returns logs for all phases
 
 PRUNE-STORAGE OPTIONS:
@@ -159,11 +159,13 @@ EXAMPLES:
     jobforge get-logs --phase build abc123
     jobforge get-logs --phase test abc123
     jobforge get-logs --phase publish abc123
+    jobforge get-logs --phase agent abc123
 
     # Backward compatible syntax also works
     jobforge get-logs abc123 build
     jobforge get-logs abc123 test
     jobforge get-logs abc123 publish
+    jobforge get-logs abc123 agent
 
     # Get job history (last 20 jobs)
     jobforge get-history 20

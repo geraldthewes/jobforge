@@ -63,6 +63,8 @@ Jobforge stores that result. Status moves through `AGENT_RUNNING` and `REVIEWING
 
 A sample spec is in [examples/agent-job.yaml](examples/agent-job.yaml). The container image is built from [deploy/agent/Dockerfile](deploy/agent/Dockerfile). Field-level documentation is in [docs/JobSpec.md](docs/JobSpec.md).
 
+The agent container is a trust boundary: the git token and model credential are in its environment. Give agent jobs a short-lived token scoped to push and open pull requests on that repository.
+
 Webhooks emit `agent.completed` and `agent.failed` in addition to the existing job events. Agent logs stored in Consul keep the head and the tail so the record stays under Consul's value size limit. `agent.timeout` (default 60m) and build/test timeouts are enforced by killing the Nomad job when the deadline passes.
 
 ## API Endpoints

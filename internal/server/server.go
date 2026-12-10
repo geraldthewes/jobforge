@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -1311,6 +1312,9 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 	if config.RepoURL == "" {
 		return fmt.Errorf("repo_url is required")
 	}
+	if err := rejectRepoCredentials(config.RepoURL); err != nil {
+		return err
+	}
 	if config.GitRef == "" {
 		return fmt.Errorf("git_ref is required")
 	}
@@ -1330,7 +1334,7 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 		return fmt.Errorf("agent.cli %q requires agent.command_template", agent.CLI)
 	}
 	if agent.Timeout.Std() < 0 || agent.StepTimeout.Std() < 0 {
-		return fmt.Errorf("agent timeouts must be positive")
+		return fmt.Errorf("agent timeouts must not be negative; zero uses the defaults 60m/20m")
 	}
 	if err := validateVaultSecrets("agent", agent.VaultSecrets, agent.VaultPolicies); err != nil {
 		return err
@@ -1375,6 +1379,14 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 
 	types.ApplyAgentDefaults(config)
 	return nil
+}
+
+func rejectRepoCredentials(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User == nil {
+		return nil
+	}
+	return fmt.Errorf("repo_url must not include credentials; use git_credentials_path")
 }
 
 func validateVaultSecrets(prefix string, secrets []types.VaultSecret, policies []string) error {
@@ -2002,6 +2014,9 @@ func (s *Server) maybeSubmitFollowUpBuild(job *types.Job) {
 		return
 	}
 	if cfg == nil {
+		if job.Config.Agent != nil && job.Config.Agent.FollowUpBuild != nil && job.Config.Agent.FollowUpBuild.Enabled && job.AgentResult == nil {
+			s.logger.WithField("job_id", job.ID).Warn("Skipped follow-up build because the agent result could not be read")
+		}
 		return
 	}
 	child, err := s.nomadClient.CreateJob(cfg)

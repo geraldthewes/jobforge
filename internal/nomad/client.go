@@ -746,7 +746,8 @@ func (nc *Client) KillJob(job *types.Job) error {
 		}
 	}
 
-	// Handle the agent allocation
+	// Handle the agent allocation. After a graceful stop, wait briefly so the
+	// runner's SIGTERM trap can write JOBFORGE_RESULT before we store it.
 	if job.AgentJobID != "" {
 		agentStatus, err := nc.getJobStatus(job.AgentJobID)
 		if err == nil && (agentStatus == "running" || agentStatus == "pending") {
@@ -756,8 +757,14 @@ func (nc *Client) KillJob(job *types.Job) error {
 				if _, _, err := nc.client.Jobs().Deregister(job.AgentJobID, true, nil); err != nil {
 					errors = append(errors, fmt.Sprintf("agent: %v", err))
 				}
+			} else {
+				time.Sleep(2 * time.Second)
 			}
 		}
+		if err := nc.captureAgentLogs(job); err != nil {
+			nc.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to capture agent logs after kill")
+		}
+		nc.storeAgentResult(job)
 	}
 
 	// Handle publish job

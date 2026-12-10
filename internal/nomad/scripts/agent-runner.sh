@@ -47,9 +47,50 @@ on_exit() {
   emit_result
   exit "$rc"
 }
+# SIGTERM does not run an EXIT trap unless it is caught. The watchdog and
+# Nomad's allocation stop both deliver TERM; exit so on_exit can emit.
+on_term() {
+  RESULT_STATUS="failed"
+  if [ -n "${TIMED_PID:-}" ]; then
+    # timeout leads its own process group, so signal the group.
+    kill -TERM -- "-${TIMED_PID}" 2>/dev/null || kill -TERM "$TIMED_PID" 2>/dev/null || true
+  fi
+  exit 143
+}
 trap on_exit EXIT
+trap on_term TERM
 
-STEP_TIMEOUT="${STEP_TIMEOUT:-20m}"
+# GNU timeout and sleep accept one number and at most one suffix (20m, 1200).
+# Go's Duration.String renders compound values (20m0s, 1h0m0s) that they reject.
+normalize_gnu_interval() {
+  local v="$1"
+  if [[ "$v" =~ ^[0-9]+([.][0-9]+)?[smhd]?$ ]]; then
+    printf '%s' "$v"
+    return
+  fi
+  local h=0 m=0 s=0
+  [[ "$v" =~ ([0-9]+)h ]] && h="${BASH_REMATCH[1]}"
+  [[ "$v" =~ ([0-9]+)m ]] && m="${BASH_REMATCH[1]}"
+  [[ "$v" =~ ([0-9]+)s ]] && s="${BASH_REMATCH[1]}"
+  printf '%s' "$((h * 3600 + m * 60 + s))"
+}
+
+STEP_TIMEOUT="$(normalize_gnu_interval "${STEP_TIMEOUT:-20m}")"
+if [ -n "${AGENT_TIMEOUT:-}" ]; then
+  AGENT_TIMEOUT="$(normalize_gnu_interval "$AGENT_TIMEOUT")"
+fi
+TIMED_PID=""
+
+# wait is interrupted by signals, unlike a foreground timeout. The TERM trap
+# can then stop the step and emit JOBFORGE_RESULT.
+run_timed() {
+  timeout --signal=TERM "$STEP_TIMEOUT" "$@" &
+  TIMED_PID=$!
+  wait "$TIMED_PID"
+  local rc=$?
+  TIMED_PID=""
+  return "$rc"
+}
 SR_MAX_ITERATIONS="${SR_MAX_ITERATIONS:-2}"
 SR_CHECK="${SR_CHECK:-local}"
 SR_ON_INSUFFICIENT="${SR_ON_INSUFFICIENT:-fail}"
@@ -57,8 +98,12 @@ OPEN_PR="${OPEN_PR:-true}"
 FIX_DISPOSITIONS="${FIX_DISPOSITIONS:-[\"confirmed\"]}"
 FIX_SEVERITIES="${FIX_SEVERITIES:-[\"critical\",\"high\"]}"
 FIX_BLOCKS_MERGE="${FIX_BLOCKS_MERGE:-true}"
-export XDG_DATA_HOME=/alloc/sr
-export SOURCED_REVIEW_CONFIG=/alloc/sr/config.json
+# Nomad's docker driver mounts the allocation at /alloc and the task dir at /work.
+# JOBFORGE_ALLOC_DIR and JOBFORGE_WORK_DIR override those paths in tests.
+ALLOC_DIR="${JOBFORGE_ALLOC_DIR:-/alloc}"
+WORK_DIR="${JOBFORGE_WORK_DIR:-/work}"
+export XDG_DATA_HOME=${ALLOC_DIR}/sr
+export SOURCED_REVIEW_CONFIG=${ALLOC_DIR}/sr/config.json
 if [ -n "${SR_CONCURRENCY:-}" ]; then
   export SOURCED_REVIEW_CONCURRENCY="$SR_CONCURRENCY"
 fi
@@ -66,8 +111,8 @@ if [ -n "${SR_MAX_OUTPUT_TOKENS:-}" ]; then
   export SOURCED_REVIEW_MAX_OUTPUT_TOKENS="$SR_MAX_OUTPUT_TOKENS"
 fi
 
-mkdir -p /alloc /work /alloc/sr
-cd /work
+mkdir -p ${ALLOC_DIR} ${WORK_DIR} ${ALLOC_DIR}/sr
+cd ${WORK_DIR}
 
 if [ -n "${AGENT_TIMEOUT:-}" ]; then
   (
@@ -132,21 +177,21 @@ RESULT_BRANCH="$BRANCH"
 git config --global user.email "jobforge-agent@users.noreply.local"
 git config --global user.name "jobforge-agent"
 git config --global commit.gpgsign false
-git config --global --add safe.directory /work/repo
+git config --global --add safe.directory ${WORK_DIR}/repo
 
 echo "=== STEP clone ==="
-timeout --signal=TERM "$STEP_TIMEOUT" git clone "$AUTH_URL" /work/repo
-timeout --signal=TERM "$STEP_TIMEOUT" git -C /work/repo checkout "$GIT_REF"
-timeout --signal=TERM "$STEP_TIMEOUT" git -C /work/repo fetch origin "$BASE_BRANCH"
-timeout --signal=TERM "$STEP_TIMEOUT" git -C /work/repo checkout -b "$BRANCH"
+run_timed git clone "$AUTH_URL" ${WORK_DIR}/repo
+run_timed git -C ${WORK_DIR}/repo checkout "$GIT_REF"
+run_timed git -C ${WORK_DIR}/repo fetch origin "$BASE_BRANCH"
+run_timed git -C ${WORK_DIR}/repo checkout -b "$BRANCH"
 
-mkdir -p /work/repo/.git/info
-if ! grep -qxF 'knowledge/reviews/' /work/repo/.git/info/exclude 2>/dev/null; then
-  echo 'knowledge/reviews/' >> /work/repo/.git/info/exclude
+mkdir -p ${WORK_DIR}/repo/.git/info
+if ! grep -qxF 'knowledge/reviews/' ${WORK_DIR}/repo/.git/info/exclude 2>/dev/null; then
+  echo 'knowledge/reviews/' >> ${WORK_DIR}/repo/.git/info/exclude
 fi
 
 if [ -n "${TASK_B64:-}" ]; then
-  printf '%s' "$TASK_B64" | base64 -d > /alloc/task-body.md
+  printf '%s' "$TASK_B64" | base64 -d > ${ALLOC_DIR}/task-body.md
 fi
 
 {
@@ -155,11 +200,11 @@ fi
   echo "Do not use Docker."
   echo
   if [ -n "${TASK_PATH:-}" ]; then
-    cat "/work/repo/${TASK_PATH}"
+    cat "${WORK_DIR}/repo/${TASK_PATH}"
   else
-    cat /alloc/task-body.md
+    cat ${ALLOC_DIR}/task-body.md
   fi
-} > /alloc/task.md
+} > ${ALLOC_DIR}/task.md
 
 echo "=== STEP review-setup ==="
 configure_args=(
@@ -172,34 +217,34 @@ configure_args=(
 if [ -n "${SR_BASE_URL:-}" ]; then
   configure_args+=(--base-url "$SR_BASE_URL")
 fi
-timeout --signal=TERM "$STEP_TIMEOUT" sourced-review "${configure_args[@]}"
-timeout --signal=TERM "$STEP_TIMEOUT" sourced-review catalog trust --repo /work/repo
+run_timed sourced-review "${configure_args[@]}"
+run_timed sourced-review catalog trust --repo ${WORK_DIR}/repo
 
 run_opencode() {
   local prompt_file="$1"
   local message="$2"
-  if [ -n "${AGENT_COMMAND:-}" ] && [ "$prompt_file" = "/alloc/task.md" ]; then
-    TASK_FILE="$prompt_file" REPO=/work/repo timeout --signal=TERM "$STEP_TIMEOUT" bash -c "$AGENT_COMMAND"
+  if [ -n "${AGENT_COMMAND:-}" ] && [ "$prompt_file" = "${ALLOC_DIR}/task.md" ]; then
+    TASK_FILE="$prompt_file" REPO=${WORK_DIR}/repo run_timed bash -c "$AGENT_COMMAND"
     return 0
   fi
   if [ -n "${AGENT_MODEL:-}" ]; then
-    timeout --signal=TERM "$STEP_TIMEOUT" opencode run --standalone --auto --model "$AGENT_MODEL" --file "$prompt_file" "$message"
+    run_timed opencode run --standalone --auto --model "$AGENT_MODEL" --file "$prompt_file" "$message"
   else
-    timeout --signal=TERM "$STEP_TIMEOUT" opencode run --standalone --auto --file "$prompt_file" "$message"
+    run_timed opencode run --standalone --auto --file "$prompt_file" "$message"
   fi
 }
 
 commit_if_dirty() {
   local msg="$1"
-  git -C /work/repo add -A
-  if git -C /work/repo diff --cached --quiet; then
+  git -C ${WORK_DIR}/repo add -A
+  if git -C ${WORK_DIR}/repo diff --cached --quiet; then
     return 1
   fi
-  git -C /work/repo commit -m "$msg"
+  git -C ${WORK_DIR}/repo commit -m "$msg"
 }
 
 echo "=== STEP implement ==="
-run_opencode /alloc/task.md "Implement the attached task. Run the project's tests yourself and fix failures. Do not use Docker."
+run_opencode ${ALLOC_DIR}/task.md "Implement the attached task. Run the project's tests yourself and fix failures. Do not use Docker."
 if ! commit_if_dirty "jobforge agent: implement task"; then
   echo "agent produced no commits"
   exit 1
@@ -215,16 +260,16 @@ i=1
 while [ "$i" -le "$SR_MAX_ITERATIONS" ]; do
   echo "JOBFORGE_PHASE REVIEWING"
   echo "=== STEP review-${i} ==="
-  review_file="/alloc/review-${i}.json"
+  review_file="${ALLOC_DIR}/review-${i}.json"
   set +e
-  timeout --signal=TERM "$STEP_TIMEOUT" sourced-review run \
-    --repo /work/repo \
+  run_timed sourced-review run \
+    --repo ${WORK_DIR}/repo \
     --branch "$BRANCH" \
     --base "origin/${BASE_BRANCH}" \
     --check "$SR_CHECK" \
     --no-tui \
     --allow-local-changes \
-    --context-file /alloc/task.md \
+    --context-file ${ALLOC_DIR}/task.md \
     > "$review_file"
   review_rc=$?
   set -e
@@ -264,7 +309,7 @@ while [ "$i" -le "$SR_MAX_ITERATIONS" ]; do
       exit 1
       ;;
     "changes required"|changes_required)
-      report="/work/repo/.git/sourced-review/${review_id}/report.json"
+      report="${WORK_DIR}/repo/.git/sourced-review/${review_id}/report.json"
       if [ ! -f "$report" ]; then
         state_path="$(jq -r '.state // empty' "$review_file")"
         if [ -n "$state_path" ] && [ -f "$state_path" ]; then
@@ -281,12 +326,12 @@ while [ "$i" -le "$SR_MAX_ITERATIONS" ]; do
                   ((.severity as $s | $sevs | index($s) != null))
                   or ($blocks == true and .blocks_merge == true)
                 )
-            ]' "$report" > "/alloc/findings-${i}.json"
+            ]' "$report" > "${ALLOC_DIR}/findings-${i}.json"
       else
         echo "review report.json not found for ${review_id}"
-        echo '[]' > "/alloc/findings-${i}.json"
+        echo '[]' > "${ALLOC_DIR}/findings-${i}.json"
       fi
-      count="$(jq 'length' "/alloc/findings-${i}.json")"
+      count="$(jq 'length' "${ALLOC_DIR}/findings-${i}.json")"
       RESULT_FINDINGS=$((RESULT_FINDINGS + count))
       if [ "$i" -ge "$SR_MAX_ITERATIONS" ] || [ "$count" -eq 0 ]; then
         echo "stopping review loop (iteration ${i}, matching findings ${count})"
@@ -298,10 +343,10 @@ while [ "$i" -le "$SR_MAX_ITERATIONS" ]; do
         echo "Fix each finding, or explain why it should not change in fix-notes.md."
         echo "Run the project's tests yourself. Do not use Docker."
         echo
-        cat "/alloc/findings-${i}.json"
-      } > "/alloc/fix-prompt-${i}.md"
+        cat "${ALLOC_DIR}/findings-${i}.json"
+      } > "${ALLOC_DIR}/fix-prompt-${i}.md"
       echo "=== STEP fix-${i} ==="
-      run_opencode "/alloc/fix-prompt-${i}.md" "Fix the findings in the attached file, or explain exceptions in fix-notes.md. Run tests. Do not use Docker."
+      run_opencode "${ALLOC_DIR}/fix-prompt-${i}.md" "Fix the findings in the attached file, or explain exceptions in fix-notes.md. Run tests. Do not use Docker."
       commit_if_dirty "jobforge agent: address review ${i}" || echo "fix iteration ${i} produced no commit"
       ;;
     *)
@@ -312,12 +357,12 @@ while [ "$i" -le "$SR_MAX_ITERATIONS" ]; do
   i=$((i + 1))
 done
 
-if [ -n "${FOLLOWUP_DOCKERFILE:-}" ] && [ -f "/work/repo/${FOLLOWUP_DOCKERFILE}" ]; then
+if [ -n "${FOLLOWUP_DOCKERFILE:-}" ] && [ -f "${WORK_DIR}/repo/${FOLLOWUP_DOCKERFILE}" ]; then
   RESULT_DOCKERFILE="true"
 fi
 
 echo "=== STEP push ==="
-timeout --signal=TERM "$STEP_TIMEOUT" git -C /work/repo push -u origin "$BRANCH"
+run_timed git -C ${WORK_DIR}/repo push -u origin "$BRANCH"
 
 if [ "$OPEN_PR" = "true" ]; then
   echo "=== STEP pull-request ==="
@@ -331,18 +376,18 @@ if [ "$OPEN_PR" = "true" ]; then
     echo
     echo "## Review report"
     echo
-    report_md="/work/repo/knowledge/reviews/${review_id}.md"
+    report_md="${WORK_DIR}/repo/knowledge/reviews/${review_id}.md"
     if [ -n "$review_id" ] && [ -f "$report_md" ]; then
       head -c 40000 "$report_md"
       echo
     else
       echo "_No markdown report was found at knowledge/reviews/${review_id}.md._"
     fi
-  } > /alloc/pr-body.md
+  } > ${ALLOC_DIR}/pr-body.md
 
-  title_line="$(head -n 1 /alloc/task.md | tr -d '\r' | cut -c1-72)"
+  title_line="$(head -n 1 ${ALLOC_DIR}/task.md | tr -d '\r' | cut -c1-72)"
   pr_title="jobforge: ${title_line}"
-  payload="$(jq -nc --arg title "$pr_title" --arg head "$BRANCH" --arg base "$BASE_BRANCH" --rawfile body /alloc/pr-body.md \
+  payload="$(jq -nc --arg title "$pr_title" --arg head "$BRANCH" --arg base "$BASE_BRANCH" --rawfile body ${ALLOC_DIR}/pr-body.md \
     '{title:$title,head:$head,base:$base,body:$body}')"
 
   case "$OUTPUT_PROVIDER" in
@@ -366,18 +411,19 @@ if [ "$OPEN_PR" = "true" ]; then
       ;;
   esac
 
-  http_code="$(timeout --signal=TERM "$STEP_TIMEOUT" curl -sS -o /alloc/pr-response.json -w '%{http_code}' \
+  run_timed curl -sS -o ${ALLOC_DIR}/pr-response.json -w '%{http_code}' \
     -X POST "$pr_url" \
     -H "$auth_header" \
     -H "$accept_header" \
     -H "Content-Type: application/json" \
-    --data "$payload")"
+    --data "$payload" > ${ALLOC_DIR}/pr-http-code
+  http_code="$(tr -d '[:space:]' < ${ALLOC_DIR}/pr-http-code)"
   if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
     echo "pull request create failed: HTTP ${http_code}"
-    cat /alloc/pr-response.json || true
+    cat ${ALLOC_DIR}/pr-response.json || true
     exit 1
   fi
-  RESULT_PR_URL="$(jq -r '.html_url // .url // empty' /alloc/pr-response.json)"
+  RESULT_PR_URL="$(jq -r '.html_url // .url // empty' ${ALLOC_DIR}/pr-response.json)"
   echo "opened pull request ${RESULT_PR_URL}"
 fi
 

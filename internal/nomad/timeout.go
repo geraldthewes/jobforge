@@ -1,6 +1,7 @@
 package nomad
 
 import (
+	"strconv"
 	"time"
 
 	"nomad-mcp-builder/pkg/types"
@@ -10,6 +11,20 @@ const (
 	defaultAgentTimeout = 60 * time.Minute
 	defaultStepTimeout  = 20 * time.Minute
 )
+
+// gnuTimeInterval formats d for GNU timeout(1) and sleep(1).
+// Those tools accept one number and at most one suffix. time.Duration.String()
+// renders compound values such as "20m0s" and "1h0m0s", which they reject.
+func gnuTimeInterval(d time.Duration) string {
+	if d <= 0 {
+		return "0"
+	}
+	seconds := int64((d + time.Second - 1) / time.Second)
+	if seconds < 1 {
+		seconds = 1
+	}
+	return strconv.FormatInt(seconds, 10)
+}
 
 // JobDeadline is the wall-clock time after which the monitor should kill a job.
 // defaultBuild and defaultTest are the service-level build and test timeouts.

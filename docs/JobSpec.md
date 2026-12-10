@@ -637,20 +637,23 @@ An agent job is one Nomad batch allocation. The container is unprivileged (`priv
 | `agent.command_template` | string | - | Shell command (`bash -c`) that replaces the implement step. `$TASK_FILE`, `$REPO`, and `$AGENT_MODEL` are set. |
 | `agent.vault_policies` | array[string] | - | Nomad Vault policies for the agent task. Required when `agent.vault_secrets` is set. |
 | `agent.vault_secrets` | array[VaultSecret] | - | LLM keys and git tokens, injected as environment variables. |
-| `agent.timeout` | duration | `60m` | Overall deadline. The monitor kills the job when it passes. |
-| `agent.step_timeout` | duration | `20m` | Per-step `timeout` around clone, opencode, review, push, and the pull-request call. |
+| `agent.timeout` | duration | `60m` | Overall deadline. Zero uses this default. A negative value is rejected. The monitor kills the job when the deadline passes. |
+| `agent.step_timeout` | duration | `20m` | Per-step GNU `timeout` around clone, opencode, review, push, and the pull-request call. Zero uses this default. The runner receives the value as whole seconds. |
 | `agent.resource_limits` | object | 2000 CPU / 4096 MB / 20480 MB | CPU MHz, memory MB, disk MB. |
 | `agent.follow_up_build.enabled` | bool | `false` | After a successful agent run, submit a build job on the pushed branch. |
 | `agent.follow_up_build.dockerfile_path` | string | `Dockerfile` | Skipped when this file is absent from the checkout. |
+| `agent.follow_up_build.dockerfile_context` | string | - | Build context relative to the repository root. |
 | `agent.follow_up_build.image_name` | string | - | Required when follow-up is enabled. |
 | `agent.follow_up_build.registry_url` | string | - | Required when follow-up is enabled. |
+| `agent.follow_up_build.registry_credentials_path` | string | job `registry_credentials_path` | Vault path for registry credentials. Falls back to the job-level path. |
 | `agent.follow_up_build.image_tags` | array[string] | job id | Tags for the follow-up build. |
+| `agent.follow_up_build.build_timeout` | duration | service default | Build-phase timeout for the follow-up job. |
 | `agent.follow_up_build.test` | TestConfig | - | Test phase of the follow-up build. |
 | `review.connection.provider` | string | - | `anthropic`, `openai`, or `bedrock`. |
 | `review.connection.model` | string | - | Model passed to `sourced-review configure`. |
 | `review.connection.credential_env` | string | - | Environment variable that holds the review credential. |
 | `review.connection.base_url` | string | - | Optional provider base URL. |
-| `review.base` | string | - | Documented review base. The runner uses `output.base_branch`. |
+| `review.base` | string | - | When set, this branch wins over `output.base_branch` for the fetch base, `sourced-review --base`, and the pull-request base. |
 | `review.check` | string | `local` | Passed to `sourced-review run --check`. |
 | `review.max_iterations` | int | `2` | Review/fix rounds. |
 | `review.on_insufficient_evidence` | string | `fail` | `fail` stops the job. `warn` pushes anyway. |
@@ -663,9 +666,11 @@ An agent job is one Nomad batch allocation. The container is unprivileged (`priv
 | `output.provider` | string | - | `github` or `gitea`. |
 | `output.api_url` | string | `https://api.github.com` | Required for Gitea (server root, for example `https://gitea.example.com`). |
 | `output.branch_prefix` | string | `agent/` | Prefix for `agent/jobforge-<id>`. |
-| `output.base_branch` | string | `git_ref` | Pull request base. |
+| `output.base_branch` | string | `git_ref` | Fetch, review, and pull-request base when `review.base` is empty. |
 | `output.open_pr` | bool | `true` | Open a pull request after pushing. |
 | `output.token_env` | string | `GH_TOKEN` or `GITEA_TOKEN` | Environment variable that holds the git token. |
+
+The agent container is a trust boundary. It receives the git token and the model credential in its environment so it can clone, push, and call the model. Use a short-lived token that can push and open pull requests only on the repositories this job is allowed to change.
 
 The runner decides the review outcome from the JSON `verdict`, not the process exit code. `Ready` and `Ready with warnings` stop the loop. `Changes required` extracts confirmed findings that block merge or are critical/high (see `fix_on`) and asks opencode to fix them or explain the exception in `fix-notes.md`. `Insufficient evidence` fails or warns according to `on_insufficient_evidence`.
 

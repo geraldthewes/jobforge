@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,9 +22,21 @@ import (
 var agentRunnerScript string
 
 // GenerateAgentLockKey locks one repository ref so two agent jobs cannot
-// push the same base at the same time.
+// push the same base at the same time. The key uses the parsed host and
+// path, so a credential in the URL cannot change the lock or land in it.
 func GenerateAgentLockKey(repoURL, gitRef string) string {
-	return fmt.Sprintf("agent-%s-%s", sanitizeLockPart(repoURL), sanitizeLockPart(gitRef))
+	return fmt.Sprintf("agent-%s-%s", sanitizeLockPart(repoLockIdentity(repoURL)), sanitizeLockPart(gitRef))
+}
+
+// repoLockIdentity is the host/owner/name of a repository URL.
+// Userinfo is dropped. An unparseable URL becomes a fixed placeholder so
+// the raw value, which may contain a token, is not stored.
+func repoLockIdentity(raw string) string {
+	repo, err := githost.ParseRepoURL(raw)
+	if err != nil {
+		return "invalid-repo"
+	}
+	return repo.Host + "/" + repo.Owner + "/" + repo.Name
 }
 
 func sanitizeLockPart(value string) string {
@@ -51,10 +64,11 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 	if jobConfig.Agent != nil && jobConfig.Agent.Timeout.Std() > lockTTL {
 		lockTTL = jobConfig.Agent.Timeout.Std() + 15*time.Minute
 	}
+	repoIdentity := repoLockIdentity(jobConfig.RepoURL)
 	lockMetadata := &types.LockMetadata{
 		JobID:       jobID,
 		Owner:       jobConfig.Owner,
-		RegistryURL: jobConfig.RepoURL,
+		RegistryURL: repoIdentity,
 		ImageName:   "agent",
 		GitRef:      jobConfig.GitRef,
 	}
@@ -64,7 +78,7 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 		nc.logger.WithFields(logrus.Fields{
 			"lock_key": lockKey,
 			"job_id":   jobID,
-			"repo_url": jobConfig.RepoURL,
+			"repo":     repoIdentity,
 			"git_ref":  jobConfig.GitRef,
 		}).Warn("Failed to acquire agent lock - another agent job may be in progress")
 		return nil, fmt.Errorf("cannot start agent job: %w", err)
@@ -140,19 +154,9 @@ func (nc *Client) createAgentJobSpec(job *types.Job) (*nomadapi.Job, error) {
 			limits.Disk = defaults.Disk
 		}
 	}
-	var cpu, memory, disk int
-	fmt.Sscanf(limits.CPU, "%d", &cpu)
-	fmt.Sscanf(limits.Memory, "%d", &memory)
-	fmt.Sscanf(limits.Disk, "%d", &disk)
-	if cpu == 0 {
-		cpu = 2000
-	}
-	if memory == 0 {
-		memory = 4096
-	}
-	if disk == 0 {
-		disk = 20480
-	}
+	cpu := nc.agentResourceLimit(limits.CPU, "cpu", 2000)
+	memory := nc.agentResourceLimit(limits.Memory, "memory", 4096)
+	disk := nc.agentResourceLimit(limits.Disk, "disk", 20480)
 
 	jobID := fmt.Sprintf("agent-%s", job.ID)
 	stepTimeout := defaultStepTimeout
@@ -191,8 +195,8 @@ func (nc *Client) createAgentJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		"TASK_PATH":           job.Config.Agent.TaskPath,
 		"AGENT_COMMAND":       job.Config.Agent.CommandTemplate,
 		"AGENT_MODEL":         job.Config.Agent.Model,
-		"STEP_TIMEOUT":        stepTimeout.String(),
-		"AGENT_TIMEOUT":       agentTimeout.String(),
+		"STEP_TIMEOUT":        gnuTimeInterval(stepTimeout),
+		"AGENT_TIMEOUT":       gnuTimeInterval(agentTimeout),
 		"SR_PROVIDER":         review.Connection.Provider,
 		"SR_MODEL":            review.Connection.Model,
 		"SR_CREDENTIAL_ENV":   review.Connection.CredentialEnv,
@@ -214,14 +218,14 @@ func (nc *Client) createAgentJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		env["SR_MAX_OUTPUT_TOKENS"] = fmt.Sprintf("%d", review.MaxOutputTokens)
 	}
 
-	dockerConfig := map[string]interface{}{
+	dockerConfig := map[string]any{
 		"image":      job.Config.Agent.Image,
 		"command":    "/bin/bash",
 		"args":       []string{"/local/agent-runner.sh"},
 		"privileged": false,
-		"logging": map[string]interface{}{
+		"logging": map[string]any{
 			"type": "json-file",
-			"config": []map[string]interface{}{
+			"config": []map[string]any{
 				{
 					"max-file": fmt.Sprintf("%d", nc.config.Build.DockerLogMaxFiles),
 					"max-size": nc.config.Build.DockerLogMaxFileSize,
@@ -303,6 +307,7 @@ func agentTemplates(job *types.Job) []*nomadapi.Template {
 		templates = append(templates, &nomadapi.Template{
 			DestPath:   stringPtr("/secrets/git-creds"),
 			ChangeMode: stringPtr("noop"),
+			Perms:      stringPtr("0600"),
 			EmbeddedTmpl: stringPtr(fmt.Sprintf(`
 {{- with secret "%s" -}}
 export GIT_USERNAME="{{ .Data.data.username }}"
@@ -433,9 +438,11 @@ func (nc *Client) storeAgentResult(job *types.Job) {
 		nc.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to parse JOBFORGE_RESULT")
 		return
 	}
-	if result != nil {
-		job.AgentResult = result
+	if result == nil {
+		nc.logger.WithField("job_id", job.ID).Warn("Agent job finished without a JOBFORGE_RESULT line; an enabled follow-up build will be skipped")
+		return
 	}
+	job.AgentResult = result
 }
 
 func (nc *Client) captureAgentLogs(job *types.Job) error {
@@ -627,12 +634,24 @@ func (nc *Client) readTaskLogWindow(alloc *nomadapi.Allocation, taskName, logTyp
 	}
 }
 
-func mustJSON(value interface{}) string {
+func mustJSON(value any) string {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return "[]"
 	}
 	return string(encoded)
+}
+
+func (nc *Client) agentResourceLimit(raw, field string, fallback int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		nc.logger.WithError(err).WithFields(logrus.Fields{
+			"field": field,
+			"value": raw,
+		}).Warn("invalid agent resource limit; using default")
+		return fallback
+	}
+	return n
 }
 
 func boolString(value bool) string {

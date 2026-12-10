@@ -22,12 +22,20 @@ The system MUST run an agent job as one unprivileged Nomad batch allocation that
 - **WHEN** the runner finishes
 - **THEN** it prints one `JOBFORGE_RESULT` JSON line containing the branch, pull request URL, verdict, iteration count, findings count, and status
 
+#### Scenario: Signal still reports a result
+- **WHEN** the runner receives SIGTERM
+- **THEN** it prints a `JOBFORGE_RESULT` line with status `failed` before exiting
+
 ### Requirement: Timeout enforcement
 The system MUST kill a build or agent job that is still running after its configured timeout.
 
 #### Scenario: Agent timeout
 - **WHEN** an agent job stays in `AGENT_RUNNING` or `REVIEWING` past `agent.timeout`
 - **THEN** the monitor marks the job failed and kills the Nomad allocation
+
+#### Scenario: Step deadline is a GNU interval
+- **WHEN** an agent job spec is generated
+- **THEN** `STEP_TIMEOUT` and `AGENT_TIMEOUT` are whole seconds, which GNU `timeout` and `sleep` accept
 
 #### Scenario: Build timeout
 - **WHEN** a build job stays in `BUILDING` past `build_timeout` or in `TESTING` past `test_timeout`
@@ -39,3 +47,14 @@ The system MUST emit `agent.completed` when an agent job succeeds and `agent.fai
 #### Scenario: Successful agent job
 - **WHEN** an agent job transitions to `SUCCEEDED`
 - **THEN** a webhook is sent with event `agent.completed` when a webhook URL is configured
+
+### Requirement: Follow-up build
+The system MUST submit a build job on the agent's pushed branch when follow-up is enabled, the result names that branch, and the checkout contains the configured Dockerfile. The system MUST skip the follow-up when the agent result is missing.
+
+#### Scenario: Dockerfile present
+- **WHEN** an agent job succeeds with follow-up enabled, a branch in the result, and the Dockerfile present
+- **THEN** a build job is submitted for that branch
+
+#### Scenario: Result missing
+- **WHEN** an agent job finishes with follow-up enabled and no parsed agent result
+- **THEN** no follow-up build is submitted

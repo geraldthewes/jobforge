@@ -14,8 +14,10 @@ import (
 type Provider string
 
 const (
+	// ProviderGitHub is GitHub's REST API.
 	ProviderGitHub Provider = "github"
-	ProviderGitea  Provider = "gitea"
+	// ProviderGitea is Gitea's REST API.
+	ProviderGitea Provider = "gitea"
 )
 
 // Repo is a parsed repository identity.
@@ -48,6 +50,7 @@ func ParseRepoURL(raw string) (Repo, error) {
 	if raw == "" {
 		return Repo{}, fmt.Errorf("repo URL is empty")
 	}
+	raw = strings.TrimRight(raw, "/")
 	raw = strings.TrimSuffix(raw, ".git")
 
 	if strings.HasPrefix(raw, "git@") {
@@ -189,7 +192,7 @@ func DecodePullRequestURL(body []byte) (string, error) {
 
 // BodyField returns a JSON string field from a request body, for tests.
 func BodyField(body []byte, field string) (string, error) {
-	var payload map[string]interface{}
+	var payload map[string]any
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(&payload); err != nil {
 		return "", err

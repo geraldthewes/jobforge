@@ -1,6 +1,7 @@
 package nomad
 
 import (
+	"os/exec"
 	"testing"
 	"time"
 
@@ -76,6 +77,37 @@ func TestJobDeadlineBuildAndTest(t *testing.T) {
 	phase, overdue = JobExceededTimeout(testJob, time.Now(), time.Hour, 10*time.Minute)
 	if !overdue || phase != "test" {
 		t.Fatalf("test timeout: phase=%s overdue=%v", phase, overdue)
+	}
+}
+
+func TestGNUTimeInterval(t *testing.T) {
+	cases := []struct {
+		d    time.Duration
+		want string
+	}{
+		{20 * time.Minute, "1200"},
+		{60 * time.Minute, "3600"},
+		{90 * time.Minute, "5400"},
+		{30 * time.Second, "30"},
+	}
+	for _, tt := range cases {
+		if got := gnuTimeInterval(tt.d); got != tt.want {
+			t.Errorf("gnuTimeInterval(%s) = %q, want %q", tt.d, got, tt.want)
+		}
+	}
+	timeoutBin, err := exec.LookPath("timeout")
+	if err != nil {
+		t.Skip("GNU timeout is not installed")
+	}
+	for _, tt := range cases {
+		cmd := exec.Command(timeoutBin, "--signal=TERM", tt.want, "true")
+		if err := cmd.Run(); err != nil {
+			t.Errorf("timeout %s: %v", tt.want, err)
+		}
+	}
+	rejected := (20 * time.Minute).String()
+	if err := exec.Command(timeoutBin, "--signal=TERM", rejected, "true").Run(); err == nil {
+		t.Errorf("GNU timeout accepted Go duration %q", rejected)
 	}
 }
 

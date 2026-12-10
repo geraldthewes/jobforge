@@ -1,6 +1,7 @@
 package nomad
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os/exec"
 	"strings"
@@ -68,7 +69,7 @@ func TestCreateAgentJobSpec(t *testing.T) {
 	if strings.Contains(string(encoded), "docker.sock") || strings.Contains(string(encoded), "privileged\":true") {
 		t.Fatalf("agent container is not unprivileged: %s", encoded)
 	}
-	if task.Vault == nil || len(task.Vault.Policies) != 2 || task.Vault.Policies[0] != "nomad-agent" {
+	if task.Vault == nil || len(task.Vault.Policies) != 2 || task.Vault.Policies[0] != "nomad-agent" || task.Vault.Policies[1] != "nomad-build-service" {
 		t.Fatalf("policies %#v", task.Vault)
 	}
 	if task.Env["OUTPUT_PROVIDER"] != "github" || task.Env["REPO_OWNER"] != "example" || task.Env["REPO_NAME"] != "service" {
@@ -80,8 +81,19 @@ func TestCreateAgentJobSpec(t *testing.T) {
 	if task.Env["FOLLOWUP_DOCKERFILE"] != "Dockerfile" || task.Env["AGENT_MODEL"] != "anthropic/claude-sonnet-4-5" {
 		t.Fatalf("follow-up or model env missing: %#v", task.Env)
 	}
-	if !strings.Contains(task.Env["TASK_B64"], "QWRk") && task.Env["TASK_B64"] == "" {
-		t.Fatal("task was not passed to the runner")
+	wantTask := base64.StdEncoding.EncodeToString([]byte("Add a health endpoint."))
+	if task.Env["TASK_B64"] != wantTask {
+		t.Errorf("TASK_B64 = %q, want %q", task.Env["TASK_B64"], wantTask)
+	}
+	if task.Env["STEP_TIMEOUT"] != "1200" || task.Env["AGENT_TIMEOUT"] != "3600" {
+		t.Errorf("STEP_TIMEOUT=%q AGENT_TIMEOUT=%q, want 1200 and 3600", task.Env["STEP_TIMEOUT"], task.Env["AGENT_TIMEOUT"])
+	}
+	group := spec.TaskGroups[0]
+	if group.RestartPolicy == nil || group.RestartPolicy.Attempts == nil || *group.RestartPolicy.Attempts != 0 {
+		t.Errorf("restart attempts = %#v, want 0", group.RestartPolicy)
+	}
+	if group.ReschedulePolicy == nil || group.ReschedulePolicy.Attempts == nil || *group.ReschedulePolicy.Attempts != 0 || group.ReschedulePolicy.Unlimited == nil || *group.ReschedulePolicy.Unlimited {
+		t.Errorf("reschedule policy = %#v, want 0 attempts and not unlimited", group.ReschedulePolicy)
 	}
 
 	var script string
@@ -93,8 +105,13 @@ func TestCreateAgentJobSpec(t *testing.T) {
 				t.Fatal("runner template must not use consul-template delimiters")
 			}
 		}
-		if tmpl.EmbeddedTmpl != nil && strings.Contains(*tmpl.EmbeddedTmpl, "GIT_TOKEN") {
-			sawGitToken = true
+		if tmpl.DestPath != nil && *tmpl.DestPath == "/secrets/git-creds" {
+			if tmpl.EmbeddedTmpl != nil && strings.Contains(*tmpl.EmbeddedTmpl, "GIT_TOKEN") {
+				sawGitToken = true
+			}
+			if tmpl.Perms == nil || *tmpl.Perms != "0600" {
+				t.Errorf("git creds perms = %v, want 0600", tmpl.Perms)
+			}
 		}
 	}
 	if script == "" {
@@ -110,6 +127,8 @@ func TestCreateAgentJobSpec(t *testing.T) {
 		"sourced-review run",
 		"knowledge/reviews/",
 		"timeout --signal=TERM",
+		"trap on_term TERM",
+		"normalize_gnu_interval",
 		"x-access-token",
 		"oauth2",
 		"/api/v1/repos/",
@@ -186,8 +205,7 @@ func TestParseAgentResultAndPhase(t *testing.T) {
 func TestTruncateLogLinesKeepsHeadAndTail(t *testing.T) {
 	var lines []string
 	for i := 0; i < 100; i++ {
-		lines = append(lines, strings.Repeat("a", 50)+strings.Repeat("0", 0))
-		lines[i] = strings.Repeat("x", 40) + "-" + strings.Repeat("0123456789", 2) + "-" + string(rune('A'+i%26))
+		lines = append(lines, strings.Repeat("x", 40)+"-"+strings.Repeat("0123456789", 2)+"-"+string(rune('A'+i%26)))
 	}
 	lines[0] = "HEAD-MARKER"
 	lines[len(lines)-1] = "TAIL-MARKER JOBFORGE_RESULT {}"
@@ -199,7 +217,7 @@ func TestTruncateLogLinesKeepsHeadAndTail(t *testing.T) {
 	if !strings.Contains(joined, "truncated") {
 		t.Fatal("expected a truncation marker")
 	}
-	if len(joined) > 500 {
+	if len(joined) > 400 {
 		t.Fatalf("truncated log is still %d bytes", len(joined))
 	}
 
@@ -243,10 +261,50 @@ func TestFollowUpBuildJobConfig(t *testing.T) {
 	}
 }
 
+func TestInvalidAgentCPUUsesDefault(t *testing.T) {
+	nc := testNomadClient()
+	job := &types.Job{
+		ID: "job-123",
+		Config: types.JobConfig{
+			Kind:    types.JobKindAgent,
+			RepoURL: "https://github.com/example/service.git",
+			GitRef:  "main",
+			Agent: &types.AgentConfig{
+				Task:  "Add a health endpoint.",
+				Image: "registry.example/jobforge-agent:latest",
+				ResourceLimits: &types.PhaseResourceLimits{
+					CPU:    "nope",
+					Memory: "512",
+					Disk:   "100",
+				},
+			},
+			Review: &types.ReviewConfig{Connection: types.ReviewConnection{
+				Provider: "anthropic", Model: "m", CredentialEnv: "ANTHROPIC_API_KEY",
+			}},
+			Output: &types.OutputConfig{Provider: "github"},
+		},
+	}
+	spec, err := nc.createAgentJobSpec(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := spec.TaskGroups[0].Tasks[0].Resources
+	if res == nil || res.CPU == nil || *res.CPU != 2000 || res.MemoryMB == nil || *res.MemoryMB != 512 || res.DiskMB == nil || *res.DiskMB != 100 {
+		t.Fatalf("resources = %#v, want cpu 2000, memory 512, disk 100", res)
+	}
+}
+
 func TestGenerateAgentLockKey(t *testing.T) {
 	key := GenerateAgentLockKey("https://github.com/example/service.git", "feature/one")
-	if key != "agent-github-com-example-service-git-feature-one" {
+	if key != "agent-github-com-example-service-feature-one" {
 		t.Fatalf("lock key %s", key)
+	}
+	withCreds := GenerateAgentLockKey("https://user:s3cret@github.com/example/service.git", "feature/one")
+	if withCreds != key {
+		t.Fatalf("credential URL lock key %s, want %s", withCreds, key)
+	}
+	if strings.Contains(withCreds, "s3cret") {
+		t.Fatalf("lock key contains a credential: %s", withCreds)
 	}
 	other := GenerateAgentLockKey("https://github.com/example/service.git", "main")
 	if key == other {
