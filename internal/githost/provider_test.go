@@ -1,0 +1,200 @@
+package githost
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestParseRepoURL(t *testing.T) {
+	tests := []struct {
+		name  string
+		raw   string
+		host  string
+		owner string
+		repo  string
+	}{
+		{"https_github", "https://github.com/example/service.git", "github.com", "example", "service"},
+		{"https_gitea_nested", "https://gitea.example.com/org/team/service", "gitea.example.com", "org/team", "service"},
+		{"ssh_github", "git@github.com:example/service.git", "github.com", "example", "service"},
+		{"trailing_slash_git", "https://github.com/example/service.git/", "github.com", "example", "service"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, err := ParseRepoURL(tt.raw)
+			if err != nil {
+				t.Fatalf("ParseRepoURL(%q) error: %v", tt.raw, err)
+			}
+			if repo.Host != tt.host || repo.Owner != tt.owner || repo.Name != tt.repo {
+				t.Errorf("ParseRepoURL(%q) = %+v, want host %q owner %q name %q", tt.raw, repo, tt.host, tt.owner, tt.repo)
+			}
+		})
+	}
+}
+
+func TestParseRepoURLRejects(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{"empty", ""},
+		{"ssh_without_colon", "git@github.com"},
+		{"missing_scheme", "example/service"},
+		{"single_segment_https", "https://github.com/service"},
+		{"single_segment_ssh", "git@github.com:service"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, err := ParseRepoURL(tt.raw)
+			if err == nil {
+				t.Errorf("ParseRepoURL(%q) = %+v, want an error", tt.raw, repo)
+			}
+		})
+	}
+}
+
+func TestCreatePullRequestGitHub(t *testing.T) {
+	repo, err := ParseRepoURL("https://github.com/example/service.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := CreatePullRequest(ProviderGitHub, "", "gh-token", repo, PullRequest{
+		Title: "jobforge: add health",
+		Body:  "verdict: Ready",
+		Head:  "agent/jobforge-abc",
+		Base:  "main",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Method != "POST" {
+		t.Fatalf("method %s", req.Method)
+	}
+	if req.URL != "https://api.github.com/repos/example/service/pulls" {
+		t.Fatalf("url %s", req.URL)
+	}
+	if req.Headers["Authorization"] != "Bearer gh-token" {
+		t.Fatalf("auth %s", req.Headers["Authorization"])
+	}
+	if req.Headers["Accept"] != "application/vnd.github+json" {
+		t.Fatalf("accept %s", req.Headers["Accept"])
+	}
+	assertBodyField(t, req.Body, "head", "agent/jobforge-abc")
+	assertBodyField(t, req.Body, "base", "main")
+	assertBodyField(t, req.Body, "title", "jobforge: add health")
+	assertBodyField(t, req.Body, "body", "verdict: Ready")
+}
+
+func TestCreatePullRequestGitea(t *testing.T) {
+	repo, err := ParseRepoURL("https://gitea.example.com/example/service.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := CreatePullRequest(ProviderGitea, "https://gitea.example.com/api/v1/", "tea-token", repo, PullRequest{
+		Title: "jobforge: add health",
+		Body:  "body",
+		Head:  "agent/jobforge-abc",
+		Base:  "main",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.URL != "https://gitea.example.com/api/v1/repos/example/service/pulls" {
+		t.Fatalf("url %s", req.URL)
+	}
+	if req.Headers["Authorization"] != "token tea-token" {
+		t.Errorf("auth = %s, want %q", req.Headers["Authorization"], "token tea-token")
+	}
+	assertBodyField(t, req.Body, "head", "agent/jobforge-abc")
+	assertBodyField(t, req.Body, "base", "main")
+	assertBodyField(t, req.Body, "title", "jobforge: add health")
+	assertBodyField(t, req.Body, "body", "body")
+	if _, err := CreatePullRequest(ProviderGitea, "", "tea-token", repo, PullRequest{Title: "t", Head: "h", Base: "b"}); err == nil {
+		t.Fatal("expected gitea api_url to be required")
+	}
+}
+
+func TestAuthenticatedCloneURL(t *testing.T) {
+	github, err := AuthenticatedCloneURL(ProviderGitHub, "https://github.com/example/service.git", "sekret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(github, "x-access-token:") || !strings.Contains(github, "sekret@github.com") {
+		t.Fatalf("github url %s", github)
+	}
+	gitea, err := AuthenticatedCloneURL(ProviderGitea, "https://gitea.example.com/example/service.git", "sekret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gitea, "oauth2:") || !strings.Contains(gitea, "sekret@gitea.example.com") {
+		t.Fatalf("gitea url %s", gitea)
+	}
+}
+
+func TestDecodePullRequestURL(t *testing.T) {
+	url, err := DecodePullRequestURL([]byte(`{"html_url":"https://github.com/example/service/pull/7"}`))
+	if err != nil || url != "https://github.com/example/service/pull/7" {
+		t.Fatalf("url %q err %v", url, err)
+	}
+	urlOnly, err := DecodePullRequestURL([]byte(`{"url":"https://gitea.example.com/example/service/pulls/3"}`))
+	if err != nil || urlOnly != "https://gitea.example.com/example/service/pulls/3" {
+		t.Errorf("url-only = %q err %v, want the url field", urlOnly, err)
+	}
+	if _, err := DecodePullRequestURL([]byte(`{"id":1}`)); err == nil {
+		t.Error("DecodePullRequestURL with neither url field returned nil error")
+	}
+	if _, err := DecodePullRequestURL([]byte(`{`)); err == nil {
+		t.Error("DecodePullRequestURL malformed JSON returned nil error")
+	}
+}
+
+func TestCreatePullRequestRejects(t *testing.T) {
+	repo := Repo{Host: "github.com", Owner: "example", Name: "service"}
+	pr := PullRequest{Title: "t", Head: "h", Base: "b"}
+	if _, err := CreatePullRequest(ProviderGitHub, "", "", repo, pr); err == nil {
+		t.Error("empty token was accepted")
+	}
+	if _, err := CreatePullRequest(ProviderGitHub, "", "tok", Repo{}, pr); err == nil {
+		t.Error("empty owner and name were accepted")
+	}
+	if _, err := CreatePullRequest(ProviderGitHub, "", "tok", repo, PullRequest{}); err == nil {
+		t.Error("empty pull request fields were accepted")
+	}
+	if _, err := CreatePullRequest("gitlab", "", "tok", repo, pr); err == nil {
+		t.Error("unknown provider was accepted")
+	}
+	req, err := CreatePullRequest(ProviderGitHub, "https://example.ghe.com/api/v3", "tok", repo, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.URL != "https://example.ghe.com/api/v3/repos/example/service/pulls" {
+		t.Errorf("url = %s, want GitHub enterprise root", req.URL)
+	}
+	req, err = CreatePullRequest(ProviderGitea, "https://gitea.example.com/api/v1", "tok", repo, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.URL != "https://gitea.example.com/api/v1/repos/example/service/pulls" {
+		t.Errorf("url = %s, want /api/v1 suffix trimmed once", req.URL)
+	}
+}
+
+func TestAuthenticatedCloneURLRejects(t *testing.T) {
+	raw, err := AuthenticatedCloneURL(ProviderGitHub, "https://github.com/example/service.git", "")
+	if err != nil || raw != "https://github.com/example/service.git" {
+		t.Errorf("empty token = %q err %v, want the raw URL", raw, err)
+	}
+	if _, err := AuthenticatedCloneURL(ProviderGitHub, "git@github.com:example/service.git", "tok"); err == nil {
+		t.Error("non-http scheme was accepted")
+	}
+	if _, err := AuthenticatedCloneURL("gitlab", "https://github.com/example/service.git", "tok"); err == nil {
+		t.Error("unknown provider was accepted")
+	}
+}
+
+func assertBodyField(t *testing.T, body []byte, field, want string) {
+	t.Helper()
+	got, err := BodyField(body, field)
+	if err != nil || got != want {
+		t.Errorf("body %s = %q err %v, want %q", field, got, err, want)
+	}
+}

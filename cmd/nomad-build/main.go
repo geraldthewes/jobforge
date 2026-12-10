@@ -90,7 +90,7 @@ SUBMIT-JOB OPTIONS:
                             (non-interactive mode for CI/CD pipelines)
 
 GET-LOGS OPTIONS:
-  --phase <phase>           Get logs for specific phase only (build, test, or publish)
+  --phase <phase>           Get logs for specific phase only (build, test, publish, or agent)
                             If not specified, returns logs for all phases
 
 PRUNE-STORAGE OPTIONS:
@@ -159,11 +159,13 @@ EXAMPLES:
     jobforge get-logs --phase build abc123
     jobforge get-logs --phase test abc123
     jobforge get-logs --phase publish abc123
+    jobforge get-logs --phase agent abc123
 
     # Backward compatible syntax also works
     jobforge get-logs abc123 build
     jobforge get-logs abc123 test
     jobforge get-logs abc123 publish
+    jobforge get-logs abc123 agent
 
     # Get job history (last 20 jobs)
     jobforge get-history 20
@@ -698,15 +700,15 @@ func handleGetLogs(c *client.Client, args []string) error {
 			}
 			phase = args[i+1]
 			// Validate phase value
-			if phase != "build" && phase != "test" && phase != "publish" {
-				return fmt.Errorf("invalid phase: %s (must be build, test, or publish)", phase)
+			if phase != "build" && phase != "test" && phase != "publish" && phase != "agent" {
+				return fmt.Errorf("invalid phase: %s (must be build, test, publish, or agent)", phase)
 			}
 			i += 2
 		} else if strings.HasPrefix(arg, "--phase=") {
 			phase = strings.TrimPrefix(arg, "--phase=")
 			// Validate phase value
-			if phase != "build" && phase != "test" && phase != "publish" {
-				return fmt.Errorf("invalid phase: %s (must be build, test, or publish)", phase)
+			if phase != "build" && phase != "test" && phase != "publish" && phase != "agent" {
+				return fmt.Errorf("invalid phase: %s (must be build, test, publish, or agent)", phase)
 			}
 			i++
 		} else if !strings.HasPrefix(arg, "-") {
@@ -716,7 +718,7 @@ func handleGetLogs(c *client.Client, args []string) error {
 				i++
 			} else if phase == "" {
 				// Second non-flag argument could be positional phase (backward compatibility)
-				if arg == "build" || arg == "test" || arg == "publish" {
+				if arg == "build" || arg == "test" || arg == "publish" || arg == "agent" {
 					phase = arg
 				}
 				i++
