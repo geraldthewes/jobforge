@@ -104,12 +104,6 @@ ALLOC_DIR="${JOBFORGE_ALLOC_DIR:-/alloc}"
 WORK_DIR="${JOBFORGE_WORK_DIR:-/work}"
 export XDG_DATA_HOME=${ALLOC_DIR}/sr
 export SOURCED_REVIEW_CONFIG=${ALLOC_DIR}/sr/config.json
-if [ -n "${SR_CONCURRENCY:-}" ]; then
-  export SOURCED_REVIEW_CONCURRENCY="$SR_CONCURRENCY"
-fi
-if [ -n "${SR_MAX_OUTPUT_TOKENS:-}" ]; then
-  export SOURCED_REVIEW_MAX_OUTPUT_TOKENS="$SR_MAX_OUTPUT_TOKENS"
-fi
 
 mkdir -p ${ALLOC_DIR} ${WORK_DIR} ${ALLOC_DIR}/sr
 cd ${WORK_DIR}
@@ -186,12 +180,19 @@ run_timed git -C ${WORK_DIR}/repo fetch origin "$BASE_BRANCH"
 run_timed git -C ${WORK_DIR}/repo checkout -b "$BRANCH"
 
 mkdir -p ${WORK_DIR}/repo/.git/info
-if ! grep -qxF 'knowledge/reviews/' ${WORK_DIR}/repo/.git/info/exclude 2>/dev/null; then
-  echo 'knowledge/reviews/' >> ${WORK_DIR}/repo/.git/info/exclude
-fi
+# The agent explains rejected findings in this file. It goes into the pull
+# request description, never into a commit.
+FIX_NOTES=.jobforge-fix-notes.md
+for ignored in 'knowledge/reviews/' "/${FIX_NOTES}"; do
+  if ! grep -qxF "$ignored" ${WORK_DIR}/repo/.git/info/exclude 2>/dev/null; then
+    echo "$ignored" >> ${WORK_DIR}/repo/.git/info/exclude
+  fi
+done
 
 if [ -n "${TASK_B64:-}" ]; then
   printf '%s' "$TASK_B64" | base64 -d > ${ALLOC_DIR}/task-body.md
+else
+  cat "${WORK_DIR}/repo/${TASK_PATH}" > ${ALLOC_DIR}/task-body.md
 fi
 
 {
@@ -199,11 +200,7 @@ fi
   echo "Run the project's tests yourself and fix failures before you finish."
   echo "Do not use Docker."
   echo
-  if [ -n "${TASK_PATH:-}" ]; then
-    cat "${WORK_DIR}/repo/${TASK_PATH}"
-  else
-    cat ${ALLOC_DIR}/task-body.md
-  fi
+  cat ${ALLOC_DIR}/task-body.md
 } > ${ALLOC_DIR}/task.md
 
 echo "=== STEP review-setup ==="
@@ -218,7 +215,13 @@ if [ -n "${SR_BASE_URL:-}" ]; then
   configure_args+=(--base-url "$SR_BASE_URL")
 fi
 run_timed sourced-review "${configure_args[@]}"
-run_timed sourced-review catalog trust --repo ${WORK_DIR}/repo
+# Trust only enables the checks a repository's own catalog defines. Without it
+# the review still runs on the central catalog.
+if [ ! -f ${WORK_DIR}/repo/.sourced-review/catalog.yaml ]; then
+  echo "no .sourced-review/catalog.yaml in the repository; reviewing with the central catalog only"
+elif ! run_timed sourced-review catalog trust --repo ${WORK_DIR}/repo; then
+  echo "WARNING: repository catalog was not trusted; its checks will not run"
+fi
 
 run_opencode() {
   local prompt_file="$1"
@@ -340,13 +343,22 @@ while [ "$i" -le "$SR_MAX_ITERATIONS" ]; do
       fi
       {
         echo "Review iteration ${i} returned Changes required."
-        echo "Fix each finding, or explain why it should not change in fix-notes.md."
+        echo "Fix each finding, or explain why it should not change in ${FIX_NOTES} at the repository root."
         echo "Run the project's tests yourself. Do not use Docker."
         echo
         cat "${ALLOC_DIR}/findings-${i}.json"
       } > "${ALLOC_DIR}/fix-prompt-${i}.md"
       echo "=== STEP fix-${i} ==="
-      run_opencode "${ALLOC_DIR}/fix-prompt-${i}.md" "Fix the findings in the attached file, or explain exceptions in fix-notes.md. Run tests. Do not use Docker."
+      run_opencode "${ALLOC_DIR}/fix-prompt-${i}.md" "Fix the findings in the attached file, or explain exceptions in ${FIX_NOTES}. Run tests. Do not use Docker."
+      if [ -f "${WORK_DIR}/repo/${FIX_NOTES}" ]; then
+        {
+          echo "### Review ${i}"
+          echo
+          cat "${WORK_DIR}/repo/${FIX_NOTES}"
+          echo
+        } >> ${ALLOC_DIR}/fix-notes.md
+        rm -f "${WORK_DIR}/repo/${FIX_NOTES}"
+      fi
       commit_if_dirty "jobforge agent: address review ${i}" || echo "fix iteration ${i} produced no commit"
       ;;
     *)
@@ -374,6 +386,12 @@ if [ "$OPEN_PR" = "true" ]; then
     echo "- Findings: ${RESULT_FINDINGS}"
     echo "- Branch: ${BRANCH}"
     echo
+    if [ -s ${ALLOC_DIR}/fix-notes.md ]; then
+      echo "## Agent notes on findings"
+      echo
+      head -c 15000 ${ALLOC_DIR}/fix-notes.md
+      echo
+    fi
     echo "## Review report"
     echo
     report_md="${WORK_DIR}/repo/knowledge/reviews/${review_id}.md"
@@ -385,10 +403,10 @@ if [ "$OPEN_PR" = "true" ]; then
     fi
   } > ${ALLOC_DIR}/pr-body.md
 
-  title_line="$(head -n 1 ${ALLOC_DIR}/task.md | tr -d '\r' | cut -c1-72)"
-  pr_title="jobforge: ${title_line}"
-  payload="$(jq -nc --arg title "$pr_title" --arg head "$BRANCH" --arg base "$BASE_BRANCH" --rawfile body ${ALLOC_DIR}/pr-body.md \
-    '{title:$title,head:$head,base:$base,body:$body}')"
+  # First non-empty line of the task, without Markdown heading marks.
+  title_line="$(tr -d '\r' < ${ALLOC_DIR}/task-body.md | awk '{ sub(/^[[:space:]]*#*[[:space:]]*/, "") } NF && !found { print; found = 1 }')"
+  payload="$(jq -nc --arg title "${title_line:-agent changes}" --arg head "$BRANCH" --arg base "$BASE_BRANCH" --rawfile body ${ALLOC_DIR}/pr-body.md \
+    '{title:("jobforge: " + $title[0:72]),head:$head,base:$base,body:$body}')"
 
   case "$OUTPUT_PROVIDER" in
     github)

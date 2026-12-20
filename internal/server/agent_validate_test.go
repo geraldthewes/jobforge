@@ -78,6 +78,22 @@ func TestValidateAgentJobRejects(t *testing.T) {
 			t.Fatalf("error = %v, want credentials rejection", err)
 		}
 	})
+	t.Run("repo_url the runner cannot clone", func(t *testing.T) {
+		for _, raw := range []string{"git@github.com:example/service.git", "ssh://github.com/example/service.git", "example/service"} {
+			cfg := validAgentConfig()
+			cfg.RepoURL = raw
+			if err := validateJobConfig(cfg); err == nil || !strings.Contains(err.Error(), "http(s)") {
+				t.Errorf("%s: error = %v, want http(s) rejection", raw, err)
+			}
+		}
+	})
+	t.Run("review check", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Review.Check = "bogus"
+		if err := validateJobConfig(cfg); err == nil || !strings.Contains(err.Error(), "review.check") {
+			t.Fatalf("error = %v, want review.check", err)
+		}
+	})
 	t.Run("output provider", func(t *testing.T) {
 		cfg := validAgentConfig()
 		cfg.Output.Provider = "gitlab"

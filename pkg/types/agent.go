@@ -6,6 +6,10 @@ const (
 	JobKindAgent = "agent"
 )
 
+// AgentStatusChangesRequired is the runner status when the last review still
+// requires changes. The branch and pull request exist, but must not be built.
+const AgentStatusChangesRequired = "changes_required"
+
 // AgentResult is the machine-readable outcome printed by the agent runner.
 type AgentResult struct {
 	Branch            string `json:"branch,omitempty"`
@@ -70,9 +74,8 @@ type ReviewConfig struct {
 	FixOn                  ReviewFixOn      `json:"fix_on,omitempty" yaml:"fix_on,omitempty"`
 	OnInsufficientEvidence string           `json:"on_insufficient_evidence,omitempty" yaml:"on_insufficient_evidence,omitempty"`
 	MaxIterations          int              `json:"max_iterations,omitempty" yaml:"max_iterations,omitempty"`
-	Concurrency            int              `json:"concurrency,omitempty" yaml:"concurrency,omitempty"`
-	MaxOutputTokens        int              `json:"max_output_tokens,omitempty" yaml:"max_output_tokens,omitempty"`
-	// CatalogRoot overrides the image default (/opt/sourced-review/catalog).
+	// CatalogRoot is the sourced-review checkout that contains catalog/.
+	// It overrides the image default (/opt/sourced-review).
 	CatalogRoot string `json:"catalog_root,omitempty" yaml:"catalog_root,omitempty"`
 }
 
@@ -168,7 +171,7 @@ func ApplyAgentDefaults(config *JobConfig) {
 			review.FixOn.BlocksMerge = &blocks
 		}
 		if review.CatalogRoot == "" {
-			review.CatalogRoot = "/opt/sourced-review/catalog"
+			review.CatalogRoot = "/opt/sourced-review"
 		}
 	}
 	if config.Agent.FollowUpBuild != nil && config.Agent.FollowUpBuild.Enabled && config.Agent.FollowUpBuild.DockerfilePath == "" {

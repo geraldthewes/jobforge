@@ -616,8 +616,7 @@ func (cs *ConsulStorage) GetActiveJobsForOwner(owner string) ([]types.ActiveJobI
 		}
 
 		// Check if job is in an active (non-terminal) state
-		switch job.Status {
-		case types.StatusPending, types.StatusBuilding, types.StatusTesting, types.StatusTestingExternal, types.StatusPublishing:
+		if !job.Status.IsTerminal() {
 			activeJobInfo := types.ActiveJobInfo{
 				JobID:     job.ID,
 				Status:    job.Status,

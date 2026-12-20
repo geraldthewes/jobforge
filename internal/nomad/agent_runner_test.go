@@ -2,6 +2,8 @@ package nomad
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,5 +106,123 @@ func TestRunnerEmitsResultOnTerm(t *testing.T) {
 	}
 	if !strings.Contains(text, "JOBFORGE_RESULT") || !strings.Contains(text, `"status":"failed"`) {
 		t.Fatalf("runner output missing failed JOBFORGE_RESULT (err=%v):\n%s", err, text)
+	}
+}
+
+// runPipeline runs the whole runner script against a local repository. Git is
+// real; opencode, sourced-review, and curl are stubs. It returns the runner
+// output, the pull request payload, and the files on the pushed branch.
+func runPipeline(t *testing.T, task, verdict string) (string, map[string]string, string) {
+	t.Helper()
+	for _, tool := range []string{"bash", "git", "jq", "python3", "timeout"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	root := t.TempDir()
+	path := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
+	for _, dir := range []string{"bin", "home"} {
+		if err := os.MkdirAll(path(dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stubs := map[string]string{
+		"opencode": `echo change >> "$REPO/change.txt"
+case "$*" in *fix-prompt*) echo "F1 is intentional" > "$REPO/.jobforge-fix-notes.md" ;; esac`,
+		"sourced-review": `case "$1" in
+catalog) echo "The active catalog is not in the repository" >&2; exit 1 ;;
+run)
+  mkdir -p "$REPO/.git/sourced-review/r1"
+  echo '{"state":{"synthesis":{"candidates":[{"disposition":"confirmed","severity":"high"}]}}}' > "$REPO/.git/sourced-review/r1/report.json"
+  printf '{"id":"r1","verdict":"%s"}' "$VERDICT" ;;
+esac`,
+		"curl": `while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) echo '{"html_url":"https://example.test/pull/1"}' > "$2" ;;
+    --data) printf '%s' "$2" > "$PAYLOAD" ;;
+  esac
+  shift
+done
+printf 201`,
+	}
+	for name, body := range stubs {
+		if err := os.WriteFile(path("bin", name), []byte("#!/bin/bash\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitconfig := "[url \"" + path("origin.git") + "\"]\n\tinsteadOf = https://x-access-token:test-token@github.com/example/service.git\n"
+	if err := os.WriteFile(path("home", ".gitconfig"), []byte(gitconfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	git("init", "-q", "--bare", "-b", "main", path("origin.git"))
+	git("init", "-q", "-b", "main", path("seed"))
+	git("-C", path("seed"), "commit", "-q", "--allow-empty", "-m", "init")
+	git("-C", path("seed"), "push", "-q", path("origin.git"), "main")
+
+	cmd := exec.Command("bash", "scripts/agent-runner.sh")
+	cmd.Env = []string{
+		"PATH=" + path("bin") + ":" + os.Getenv("PATH"),
+		"HOME=" + path("home"),
+		"JOBFORGE_ALLOC_DIR=" + path("alloc"),
+		"JOBFORGE_WORK_DIR=" + path("work"),
+		"REPO=" + path("work", "repo"),
+		"PAYLOAD=" + path("payload.json"),
+		"VERDICT=" + verdict,
+		"TASK_B64=" + base64.StdEncoding.EncodeToString([]byte(task)),
+		"GH_TOKEN=test-token", "TOKEN_ENV=GH_TOKEN", "JOB_ID=job-123",
+		"REPO_URL=https://github.com/example/service.git", "REPO_OWNER=example", "REPO_NAME=service",
+		"GIT_REF=main", "BASE_BRANCH=main", "BRANCH_PREFIX=agent/", "OUTPUT_PROVIDER=github",
+		"SR_PROVIDER=anthropic", "SR_MODEL=m", "SR_CREDENTIAL_ENV=K", "SR_CATALOG=/opt/sourced-review",
+		"STEP_TIMEOUT=20",
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("runner: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(path("payload.json"))
+	if err != nil {
+		t.Fatalf("no pull request was sent: %v\n%s", err, out)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	return string(out), payload, git("--git-dir", path("origin.git"), "ls-tree", "--name-only", "agent/jobforge-job-123")
+}
+
+func TestRunnerPullRequestTitleComesFromTask(t *testing.T) {
+	for task, want := range map[string]string{
+		"Add a /health endpoint\nand a test": "jobforge: Add a /health endpoint",
+		"\r\n\n##  Fix login \r\n\nDetails":  "jobforge: Fix login ",
+		strings.Repeat("é", 100):             "jobforge: " + strings.Repeat("é", 72),
+	} {
+		// The stub repository has no review catalog, so this also covers
+		// skipping the trust step.
+		_, payload, _ := runPipeline(t, task, "Ready")
+		if payload["title"] != want {
+			t.Errorf("title = %q, want %q", payload["title"], want)
+		}
+	}
+}
+
+func TestRunnerKeepsFixNotesOutOfCommits(t *testing.T) {
+	out, payload, files := runPipeline(t, "Add a thing", "Changes required")
+	if !strings.Contains(out, `"status":"changes_required"`) {
+		t.Errorf("result does not report changes_required:\n%s", out)
+	}
+	if strings.TrimSpace(files) != "change.txt" {
+		t.Errorf("pushed files = %q, want only change.txt", files)
+	}
+	if !strings.Contains(payload["body"], "F1 is intentional") {
+		t.Errorf("pull request body is missing the fix notes:\n%s", payload["body"])
 	}
 }

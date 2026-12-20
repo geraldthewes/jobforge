@@ -640,29 +640,27 @@ An agent job is one Nomad batch allocation. The container is unprivileged (`priv
 | `agent.timeout` | duration | `60m` | Overall deadline. Zero uses this default. A negative value is rejected. The monitor kills the job when the deadline passes. |
 | `agent.step_timeout` | duration | `20m` | Per-step GNU `timeout` around clone, opencode, review, push, and the pull-request call. Zero uses this default. The runner receives the value as whole seconds. |
 | `agent.resource_limits` | object | 2000 CPU / 4096 MB / 20480 MB | CPU MHz, memory MB, disk MB. |
-| `agent.follow_up_build.enabled` | bool | `false` | After a successful agent run, submit a build job on the pushed branch. |
+| `agent.follow_up_build.enabled` | bool | `false` | After a successful agent run, submit a build job on the pushed branch. Skipped when the last review verdict is `Changes required`. |
 | `agent.follow_up_build.dockerfile_path` | string | `Dockerfile` | Skipped when this file is absent from the checkout. |
 | `agent.follow_up_build.dockerfile_context` | string | - | Build context relative to the repository root. |
 | `agent.follow_up_build.image_name` | string | - | Required when follow-up is enabled. |
 | `agent.follow_up_build.registry_url` | string | - | Required when follow-up is enabled. |
 | `agent.follow_up_build.registry_credentials_path` | string | job `registry_credentials_path` | Vault path for registry credentials. Falls back to the job-level path. |
-| `agent.follow_up_build.image_tags` | array[string] | job id | Tags for the follow-up build. |
-| `agent.follow_up_build.build_timeout` | duration | service default | Build-phase timeout for the follow-up job. |
+| `agent.follow_up_build.image_tags` | array[string] | job id | Extra tags for the follow-up build. The job id is always a tag. Avoid `latest`: the branch has not been merged. |
+| `agent.follow_up_build.build_timeout` | duration | service default | `build_timeout` of the follow-up job. Like every build timeout, it is recorded but not enforced yet. |
 | `agent.follow_up_build.test` | TestConfig | - | Test phase of the follow-up build. |
 | `review.connection.provider` | string | - | `anthropic`, `openai`, or `bedrock`. |
 | `review.connection.model` | string | - | Model passed to `sourced-review configure`. |
 | `review.connection.credential_env` | string | - | Environment variable that holds the review credential. |
 | `review.connection.base_url` | string | - | Optional provider base URL. |
 | `review.base` | string | - | When set, this branch wins over `output.base_branch` for the fetch base, `sourced-review --base`, and the pull-request base. |
-| `review.check` | string | `local` | Passed to `sourced-review run --check`. |
+| `review.check` | string | `local` | `local` or `prefer-ci`. Passed to `sourced-review run --check`. |
 | `review.max_iterations` | int | `2` | Review/fix rounds. |
 | `review.on_insufficient_evidence` | string | `fail` | `fail` stops the job. `warn` pushes anyway. |
 | `review.fix_on.dispositions` | array[string] | `["confirmed"]` | Dispositions sent back to the agent. |
 | `review.fix_on.severities` | array[string] | `["critical","high"]` | Severities that qualify a finding. |
 | `review.fix_on.blocks_merge` | bool | `true` | Also qualify findings with `blocks_merge: true`. |
-| `review.concurrency` | int | - | Exported as `SOURCED_REVIEW_CONCURRENCY`. Not passed as a CLI flag. |
-| `review.max_output_tokens` | int | - | Exported as `SOURCED_REVIEW_MAX_OUTPUT_TOKENS`. Not passed as a CLI flag. |
-| `review.catalog_root` | string | `/opt/sourced-review/catalog` | `sourced-review configure --catalog-root`. |
+| `review.catalog_root` | string | `/opt/sourced-review` | `sourced-review configure --catalog-root`. The directory that contains `catalog/catalog.yaml`. |
 | `output.provider` | string | - | `github` or `gitea`. |
 | `output.api_url` | string | `https://api.github.com` | Required for Gitea (server root, for example `https://gitea.example.com`). |
 | `output.branch_prefix` | string | `agent/` | Prefix for `agent/jobforge-<id>`. |
@@ -672,9 +670,13 @@ An agent job is one Nomad batch allocation. The container is unprivileged (`priv
 
 The agent container is a trust boundary. It receives the git token and the model credential in its environment so it can clone, push, and call the model. Use a short-lived token that can push and open pull requests only on the repositories this job is allowed to change.
 
-The runner decides the review outcome from the JSON `verdict`, not the process exit code. `Ready` and `Ready with warnings` stop the loop. `Changes required` extracts confirmed findings that block merge or are critical/high (see `fix_on`) and asks opencode to fix them or explain the exception in `fix-notes.md`. `Insufficient evidence` fails or warns according to `on_insufficient_evidence`.
+The runner decides the review outcome from the JSON `verdict`, not the process exit code. `Ready` and `Ready with warnings` stop the loop. `Changes required` extracts confirmed findings that block merge or are critical/high (see `fix_on`) and asks opencode to fix them or explain the exception in `.jobforge-fix-notes.md`. That file is never committed; its text goes into the pull request description. When the last allowed review still says `Changes required`, the branch is pushed and the pull request is opened for a person to look at, but no follow-up build runs. `Insufficient evidence` fails or warns according to `on_insufficient_evidence`.
 
-Before opencode edits the tree, the runner executes `sourced-review catalog trust --repo /work/repo` on the clean checkout, sets `XDG_DATA_HOME=/alloc/sr`, and adds `knowledge/reviews/` to `.git/info/exclude`.
+Before opencode edits the tree, the runner executes `sourced-review catalog trust --repo /work/repo` on the clean checkout. A repository without `.sourced-review/catalog.yaml` skips that step and is reviewed with the central catalog only. The runner also sets `XDG_DATA_HOME=/alloc/sr`, and adds `knowledge/reviews/` to `.git/info/exclude`.
+
+The pull request title is `jobforge: ` followed by the first non-empty line of the task. `repo_url` must be an `http(s)` URL without credentials. `git_credentials_path` secrets may contain `username`, `password`, `token`, and `ssh_key`; absent fields are ignored, and a `token` wins over a `password`.
+
+Agent jobs count toward the per-owner limit (`MAX_CONCURRENT_BUILDS_PER_OWNER`) while they are `AGENT_RUNNING` or `REVIEWING`.
 
 Pull requests are opened with the host REST API (`Authorization: Bearer` for GitHub, `Authorization: token` for Gitea). `gh` and `tea` are installed in the agent image for operators; the runner itself uses `curl` so the call matches the tested `internal/githost` helper.
 

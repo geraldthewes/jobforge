@@ -211,13 +211,6 @@ func (nc *Client) createAgentJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		"FOLLOWUP_DOCKERFILE": followDockerfile,
 		"XDG_DATA_HOME":       "/alloc/sr",
 	}
-	if review.Concurrency > 0 {
-		env["SR_CONCURRENCY"] = fmt.Sprintf("%d", review.Concurrency)
-	}
-	if review.MaxOutputTokens > 0 {
-		env["SR_MAX_OUTPUT_TOKENS"] = fmt.Sprintf("%d", review.MaxOutputTokens)
-	}
-
 	dockerConfig := map[string]any{
 		"image":      job.Config.Agent.Image,
 		"command":    "/bin/bash",
@@ -304,19 +297,7 @@ func agentTemplates(job *types.Job) []*nomadapi.Template {
 		},
 	}
 	if job.Config.GitCredentialsPath != "" {
-		templates = append(templates, &nomadapi.Template{
-			DestPath:   stringPtr("/secrets/git-creds"),
-			ChangeMode: stringPtr("noop"),
-			Perms:      stringPtr("0600"),
-			EmbeddedTmpl: stringPtr(fmt.Sprintf(`
-{{- with secret "%s" -}}
-export GIT_USERNAME="{{ .Data.data.username }}"
-export GIT_PASSWORD="{{ .Data.data.password }}"
-export GIT_TOKEN="{{ .Data.data.token }}"
-export GIT_SSH_KEY="{{ .Data.data.ssh_key }}"
-{{- end -}}
-`, job.Config.GitCredentialsPath)),
-		})
+		templates = append(templates, gitCredentialsTemplate(job.Config.GitCredentialsPath, "noop"))
 	}
 	if job.Config.Agent != nil {
 		for i, secret := range job.Config.Agent.VaultSecrets {
@@ -458,7 +439,8 @@ func (nc *Client) captureAgentLogs(job *types.Job) error {
 }
 
 // FollowUpBuildJobConfig builds a normal build job for the agent's pushed branch.
-// It returns nil when the follow-up is disabled or the checkout has no Dockerfile.
+// It returns nil when the follow-up is disabled, the checkout has no Dockerfile,
+// or the review still requires changes.
 func FollowUpBuildJobConfig(parent *types.Job) (*types.JobConfig, error) {
 	if parent == nil || !parent.Config.IsAgent() {
 		return nil, nil
@@ -468,6 +450,9 @@ func FollowUpBuildJobConfig(parent *types.Job) (*types.JobConfig, error) {
 		return nil, nil
 	}
 	if parent.AgentResult == nil || !parent.AgentResult.DockerfilePresent || parent.AgentResult.Branch == "" {
+		return nil, nil
+	}
+	if parent.AgentResult.Status == types.AgentStatusChangesRequired {
 		return nil, nil
 	}
 	follow := agent.FollowUpBuild

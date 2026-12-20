@@ -26,8 +26,23 @@ The system MUST run an agent job as one unprivileged Nomad batch allocation that
 - **WHEN** the runner receives SIGTERM
 - **THEN** it prints a `JOBFORGE_RESULT` line with status `failed` before exiting
 
+#### Scenario: Repository without a review catalog
+- **WHEN** the checkout has no `.sourced-review/catalog.yaml`
+- **THEN** the runner skips the trust step and reviews with the central catalog
+
+#### Scenario: Pull request content
+- **WHEN** the runner opens a pull request
+- **THEN** the title contains the first non-empty line of the task, and the agent's notes on rejected findings are in the description and not in a commit
+
+### Requirement: Agent jobs count toward the owner limit
+The system MUST count a job in `AGENT_RUNNING` or `REVIEWING` toward the owner's concurrent job limit.
+
+#### Scenario: Limit reached by an agent job
+- **WHEN** an owner with a limit of one has an agent job in `REVIEWING` and submits another job
+- **THEN** the submission is rejected
+
 ### Requirement: Timeout enforcement
-The system MUST kill a build or agent job that is still running after its configured timeout.
+The system MUST kill an agent job that is still running after its configured timeout.
 
 #### Scenario: Agent timeout
 - **WHEN** an agent job stays in `AGENT_RUNNING` or `REVIEWING` past `agent.timeout`
@@ -37,10 +52,6 @@ The system MUST kill a build or agent job that is still running after its config
 - **WHEN** an agent job spec is generated
 - **THEN** `STEP_TIMEOUT` and `AGENT_TIMEOUT` are whole seconds, which GNU `timeout` and `sleep` accept
 
-#### Scenario: Build timeout
-- **WHEN** a build job stays in `BUILDING` past `build_timeout` or in `TESTING` past `test_timeout`
-- **THEN** the monitor marks the job failed and kills the Nomad allocation
-
 ### Requirement: Agent webhooks
 The system MUST emit `agent.completed` when an agent job succeeds and `agent.failed` when it fails.
 
@@ -49,11 +60,15 @@ The system MUST emit `agent.completed` when an agent job succeeds and `agent.fai
 - **THEN** a webhook is sent with event `agent.completed` when a webhook URL is configured
 
 ### Requirement: Follow-up build
-The system MUST submit a build job on the agent's pushed branch when follow-up is enabled, the result names that branch, and the checkout contains the configured Dockerfile. The system MUST skip the follow-up when the agent result is missing.
+The system MUST submit a build job on the agent's pushed branch when follow-up is enabled, the result names that branch, and the checkout contains the configured Dockerfile. The system MUST skip the follow-up when the agent result is missing or its status is `changes_required`. The follow-up MUST be submitted once, whichever of the monitor and the status endpoints observes the completion first.
 
 #### Scenario: Dockerfile present
 - **WHEN** an agent job succeeds with follow-up enabled, a branch in the result, and the Dockerfile present
 - **THEN** a build job is submitted for that branch
+
+#### Scenario: Review still requires changes
+- **WHEN** an agent job finishes with follow-up enabled and result status `changes_required`
+- **THEN** the pull request is opened and no follow-up build is submitted
 
 #### Scenario: Result missing
 - **WHEN** an agent job finishes with follow-up enabled and no parsed agent result

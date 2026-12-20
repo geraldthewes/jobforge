@@ -326,16 +326,12 @@ func (s *Server) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	
 	// Update job status from Nomad
-	updatedJob, err := s.nomadClient.UpdateJobStatus(job)
+	updatedJob, err := s.refreshJob(job.ID)
 	if err != nil {
 		s.logger.WithError(err).Warn("Failed to update job status from Nomad")
 		// Continue with cached status
 	} else {
 		job = updatedJob
-		// Update storage with latest status
-		if err := s.storage.UpdateJob(job); err != nil {
-			s.logger.WithError(err).Warn("Failed to update job in storage")
-		}
 	}
 
 	// Get allocation information for warnings
@@ -382,6 +378,10 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 		}).Debug("Get logs request details")
 	}
 	
+	// Serialize with the job monitor so a stale copy is never written back
+	unlock := s.lockJob(req.JobID)
+	defer unlock()
+
 	// Get job from storage
 	job, err := s.storage.GetJob(req.JobID)
 	if err != nil {
@@ -505,6 +505,10 @@ func (s *Server) handleKillJob(w http.ResponseWriter, r *http.Request) {
 		}).Debug("Kill job request details")
 	}
 	
+	// Serialize with the job monitor so a stale copy is never written back
+	unlock := s.lockJob(req.JobID)
+	defer unlock()
+
 	// Get job from storage
 	job, err := s.storage.GetJob(req.JobID)
 	if err != nil {
@@ -784,6 +788,53 @@ func (s *Server) streamJobLogs(conn *websocket.Conn, jobID string) {
 	}
 }
 
+// refreshJob loads a job and brings it up to date with Nomad.
+func (s *Server) refreshJob(jobID string) (*types.Job, error) {
+	unlock := s.lockJob(jobID)
+	defer unlock()
+
+	job, err := s.storage.GetJob(jobID)
+	if err != nil {
+		return nil, err
+	}
+	return s.refreshLockedJob(job)
+}
+
+// refreshLockedJob updates a job from Nomad, stores it, and runs everything that
+// follows a status change. The monitor and the status endpoints share it, so it
+// does not matter which of them sees the change first. A finished job is
+// returned as stored: Nomad reports a killed allocation as complete, which would
+// turn a failed job into a successful one. The caller must hold the job lock.
+func (s *Server) refreshLockedJob(job *types.Job) (*types.Job, error) {
+	if job.Status.IsTerminal() {
+		return job, nil
+	}
+	oldStatus := job.Status
+	oldPhase := job.CurrentPhase
+
+	updatedJob, err := s.nomadClient.UpdateJobStatus(job)
+	if err != nil {
+		return job, err
+	}
+	if updatedJob.Status == types.StatusSucceeded && updatedJob.FollowUpJobID == "" {
+		s.maybeSubmitFollowUpBuild(updatedJob)
+	}
+	if err := s.storage.UpdateJob(updatedJob); err != nil {
+		s.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to update job in storage")
+	}
+	if updatedJob.Status != oldStatus || updatedJob.CurrentPhase != oldPhase {
+		s.logger.WithFields(logrus.Fields{
+			"job_id":     job.ID,
+			"old_status": oldStatus,
+			"new_status": updatedJob.Status,
+			"old_phase":  oldPhase,
+			"new_phase":  updatedJob.CurrentPhase,
+		}).Info("Job status/phase changed")
+		s.handleJobStatusChange(updatedJob, oldStatus, oldPhase)
+	}
+	return updatedJob, nil
+}
+
 func (s *Server) backgroundJobMonitor(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second) // Check job status every 5 seconds
 	defer ticker.Stop()
@@ -830,19 +881,15 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 					oldStatus := freshJob.Status
 					oldPhase := freshJob.CurrentPhase
 
-					if phase, overdue := nomad.JobExceededTimeout(freshJob, time.Now(), s.config.Build.BuildTimeout, s.config.Build.TestTimeout); overdue {
+					if nomad.JobExceededTimeout(freshJob, time.Now()) {
 						s.logger.WithFields(logrus.Fields{
 							"job_id": freshJob.ID,
-							"phase":  phase,
 							"status": freshJob.Status,
-						}).Warn("Job exceeded its timeout; killing it")
+						}).Warn("Agent job exceeded its timeout; killing it")
 						now := time.Now()
 						freshJob.Status = types.StatusFailed
-						freshJob.Error = fmt.Sprintf("exceeded %s timeout", phase)
-						freshJob.FailedPhase = phase
-						if freshJob.CurrentPhase == "" {
-							freshJob.CurrentPhase = phase
-						}
+						freshJob.Error = "exceeded agent timeout"
+						freshJob.FailedPhase = "agent"
 						freshJob.FinishedAt = &now
 						freshJob.UpdatedAt = now
 						if err := s.nomadClient.KillJob(freshJob); err != nil {
@@ -857,7 +904,7 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 					}
 					
 					// Update job status which will trigger phase transitions
-					updatedJob, err := s.nomadClient.UpdateJobStatus(freshJob)
+					_, err = s.refreshLockedJob(freshJob)
 					if err != nil {
 						// Check if this is a 404 error indicating the job no longer exists in Nomad
 						if strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "job not found") {
@@ -873,27 +920,6 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 						unlock()
 						s.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to update job status during monitoring")
 						continue
-					}
-					
-					if updatedJob.Status == types.StatusSucceeded && updatedJob.FollowUpJobID == "" {
-						s.maybeSubmitFollowUpBuild(updatedJob)
-					}
-
-					// Save updated job state
-					s.storage.UpdateJob(updatedJob)
-					
-					// Send webhooks for status/phase changes
-					if updatedJob.Status != oldStatus || updatedJob.CurrentPhase != oldPhase {
-						s.logger.WithFields(logrus.Fields{
-							"job_id":    job.ID,
-							"old_status": oldStatus,
-							"new_status": updatedJob.Status,
-							"old_phase":  oldPhase,
-							"new_phase":  updatedJob.CurrentPhase,
-						}).Info("Job status/phase changed")
-						
-						// Send appropriate webhook events
-						s.handleJobStatusChange(updatedJob, oldStatus, oldPhase)
 					}
 					
 					unlock()
@@ -1312,7 +1338,7 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 	if config.RepoURL == "" {
 		return fmt.Errorf("repo_url is required")
 	}
-	if err := rejectRepoCredentials(config.RepoURL); err != nil {
+	if err := validateAgentRepoURL(config.RepoURL); err != nil {
 		return err
 	}
 	if config.GitRef == "" {
@@ -1363,6 +1389,11 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 	default:
 		return fmt.Errorf("review.connection.provider must be anthropic, openai, or bedrock")
 	}
+	switch config.Review.Check {
+	case "", "local", "prefer-ci":
+	default:
+		return fmt.Errorf("review.check must be local or prefer-ci")
+	}
 	switch config.Review.OnInsufficientEvidence {
 	case "", "fail", "warn":
 	default:
@@ -1381,12 +1412,17 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 	return nil
 }
 
-func rejectRepoCredentials(raw string) error {
+// validateAgentRepoURL accepts only what the agent runner can clone: an http(s)
+// URL without credentials. Parse errors are not echoed, since they can quote a token.
+func validateAgentRepoURL(raw string) error {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.User == nil {
-		return nil
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return fmt.Errorf("repo_url must be an http(s) URL for agent jobs")
 	}
-	return fmt.Errorf("repo_url must not include credentials; use git_credentials_path")
+	if parsed.User != nil {
+		return fmt.Errorf("repo_url must not include credentials; use git_credentials_path")
+	}
+	return nil
 }
 
 func validateVaultSecrets(prefix string, secrets []types.VaultSecret, policies []string) error {
@@ -1510,7 +1546,7 @@ func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request, jobID s
 	}
 	
 	// Update job status before returning
-	updatedJob, err := s.nomadClient.UpdateJobStatus(job)
+	updatedJob, err := s.refreshJob(jobID)
 	if err != nil {
 		s.logger.WithError(err).WithField("job_id", jobID).Warn("Failed to update job status from Nomad")
 		// Continue with existing job data rather than failing
@@ -2003,7 +2039,7 @@ func (s *Server) generateWebhookSignature(payload []byte, secret string) string 
 }
 
 // maybeSubmitFollowUpBuild starts the existing build/test pipeline on the branch an agent pushed.
-// It is skipped when follow-up is disabled or the checkout has no Dockerfile.
+// FollowUpBuildJobConfig decides when it is skipped.
 func (s *Server) maybeSubmitFollowUpBuild(job *types.Job) {
 	if job == nil || job.FollowUpJobID != "" {
 		return
@@ -2016,6 +2052,8 @@ func (s *Server) maybeSubmitFollowUpBuild(job *types.Job) {
 	if cfg == nil {
 		if job.Config.Agent != nil && job.Config.Agent.FollowUpBuild != nil && job.Config.Agent.FollowUpBuild.Enabled && job.AgentResult == nil {
 			s.logger.WithField("job_id", job.ID).Warn("Skipped follow-up build because the agent result could not be read")
+		} else if job.AgentResult != nil && job.AgentResult.Status == types.AgentStatusChangesRequired {
+			s.logger.WithField("job_id", job.ID).Info("No follow-up build: the review still requires changes")
 		}
 		return
 	}

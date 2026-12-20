@@ -11,9 +11,9 @@ When a build job renders git credentials to `/secrets/git-creds`, the build phas
 - **WHEN** a build job has no rendered git credentials file
 - **THEN** the build clones the configured repository URL directly
 
-### Requirement: Phase timeout enforcement
-The monitor MUST fail and kill a build job that stays in `BUILDING` past `build_timeout`, in `TESTING` past `test_timeout`, or in `PUBLISHING` past the build timeout.
+### Requirement: Final job status
+The system MUST NOT change the status of a job that is `SUCCEEDED` or `FAILED` when its status is read.
 
-#### Scenario: Build phase exceeds its timeout
-- **WHEN** a build job remains in `BUILDING` longer than `build_timeout`
-- **THEN** the monitor marks the job failed and kills the Nomad allocation
+#### Scenario: Status of a killed job
+- **WHEN** a job was marked `FAILED` and Nomad reports its stopped allocation as complete
+- **THEN** a status request returns `FAILED` and the stored job is unchanged

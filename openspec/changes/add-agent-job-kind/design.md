@@ -11,11 +11,13 @@ Jobforge is a build → test → publish state machine. Agent work needs a diffe
 - Decision: opencode is `opencode run --standalone --auto`. Provider keys are environment variables from Vault.
 - Decision: review verdicts come from the JSON document, not the process exit code.
 - Decision: Consul log values keep a head and a tail under 256KB.
-- Decision: the monitor kills build and agent jobs that pass `build_timeout`, `test_timeout`, or `agent.timeout`.
+- Decision: the monitor kills agent jobs that pass `agent.timeout`.
+- Decision: the monitor and the status endpoints share one locked refresh, and a finished job is never re-evaluated. Nomad reports a killed allocation as complete.
+- Decision: a branch whose last review requires changes gets a pull request but no follow-up build.
 
 ## Risks / Trade-offs
 - OpenCode flags and the `@opencode/cli` package name follow the published docs and can move.
-- `review.concurrency` and `review.max_output_tokens` are exported to the process and are not passed as CLI flags, because those flags were not part of the verified `sourced-review run` command.
+- Build and test timeouts stay unenforced. Enforcing them can stop builds that work today, so it is a separate change.
 - A follow-up build clones with git credentials when `/secrets/git-creds` exists. Public clones are unchanged.
 
 ## Migration Plan

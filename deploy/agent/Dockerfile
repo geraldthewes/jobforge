@@ -23,8 +23,7 @@ FROM python:3.12-slim-bookworm
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    SOURCED_REVIEW_CATALOG=/opt/sourced-review/catalog \
-    PATH=/usr/local/bin:/usr/bin:/bin
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         bash \
@@ -66,7 +65,7 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/b
 ARG SOURCED_REVIEW_DIR=sourced-review
 COPY ${SOURCED_REVIEW_DIR} /opt/sourced-review
 RUN uv pip install --system -e /opt/sourced-review \
-    && test -d /opt/sourced-review/catalog
+    && test -f /opt/sourced-review/catalog/catalog.yaml
 
 RUN useradd --create-home --uid 1000 --shell /bin/bash agent \
     && mkdir -p /work /alloc \

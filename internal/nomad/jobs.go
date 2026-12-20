@@ -997,24 +997,33 @@ func durationPtr(d string) *time.Duration {
 	return &duration
 }
 
+// gitCredentialsTemplate renders git credentials to a file the task can source.
+// Absent fields are left out: rendering them would export "<no value>", which
+// looks like a real credential. The file keeps Nomad's default 0644 mode because
+// Nomad writes it as root and the agent container runs as another user;
+// /secrets is only mounted into this task.
+func gitCredentialsTemplate(path, changeMode string) *nomadapi.Template {
+	return &nomadapi.Template{
+		DestPath:   stringPtr("/secrets/git-creds"),
+		ChangeMode: stringPtr(changeMode),
+		EmbeddedTmpl: stringPtr(fmt.Sprintf(`
+{{- with secret "%s" -}}
+{{ with .Data.data.username }}export GIT_USERNAME="{{ . }}"
+{{ end }}{{ with .Data.data.password }}export GIT_PASSWORD="{{ . }}"
+{{ end }}{{ with .Data.data.token }}export GIT_TOKEN="{{ . }}"
+{{ end }}{{ with .Data.data.ssh_key }}export GIT_SSH_KEY="{{ . }}"
+{{ end }}{{- end -}}
+`, path)),
+	}
+}
+
 // buildTemplates creates Vault templates for a job, conditionally including registry credentials
 func buildTemplates(job *types.Job) []*nomadapi.Template {
 	var templates []*nomadapi.Template
 
 	// Only add git credentials template if path is provided and not empty
 	if job.Config.GitCredentialsPath != "" {
-		gitTemplate := &nomadapi.Template{
-			DestPath:   stringPtr("/secrets/git-creds"),
-			ChangeMode: stringPtr("restart"),
-			EmbeddedTmpl: stringPtr(fmt.Sprintf(`
-{{- with secret "%s" -}}
-export GIT_USERNAME="{{ .Data.data.username }}"
-export GIT_PASSWORD="{{ .Data.data.password }}"
-export GIT_SSH_KEY="{{ .Data.data.ssh_key }}"
-{{- end -}}
-`, job.Config.GitCredentialsPath)),
-		}
-		templates = append(templates, gitTemplate)
+		templates = append(templates, gitCredentialsTemplate(job.Config.GitCredentialsPath, "restart"))
 	}
 	
 	// Only add registry credentials template if path is provided and not empty

@@ -17,6 +17,11 @@ const (
 	StatusReviewing       JobStatus = "REVIEWING"
 )
 
+// IsTerminal reports whether the job has finished and its status is final.
+func (s JobStatus) IsTerminal() bool {
+	return s == StatusSucceeded || s == StatusFailed
+}
+
 // VaultSecret defines a Vault secret path and field mappings for environment variables
 type VaultSecret struct {
 	Path   string            `json:"path" yaml:"path"`       // Vault secret path (e.g., "secret/data/aws/transcription")

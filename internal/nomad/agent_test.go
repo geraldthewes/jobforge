@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -78,6 +79,10 @@ func TestCreateAgentJobSpec(t *testing.T) {
 	if task.Env["OPEN_PR"] != "true" || task.Env["SR_MAX_ITERATIONS"] != "2" {
 		t.Fatalf("defaults missing from env: %#v", task.Env)
 	}
+	// sourced-review looks for catalog/catalog.yaml below this directory.
+	if task.Env["SR_CATALOG"] != "/opt/sourced-review" {
+		t.Errorf("SR_CATALOG = %q", task.Env["SR_CATALOG"])
+	}
 	if task.Env["FOLLOWUP_DOCKERFILE"] != "Dockerfile" || task.Env["AGENT_MODEL"] != "anthropic/claude-sonnet-4-5" {
 		t.Fatalf("follow-up or model env missing: %#v", task.Env)
 	}
@@ -109,8 +114,9 @@ func TestCreateAgentJobSpec(t *testing.T) {
 			if tmpl.EmbeddedTmpl != nil && strings.Contains(*tmpl.EmbeddedTmpl, "GIT_TOKEN") {
 				sawGitToken = true
 			}
-			if tmpl.Perms == nil || *tmpl.Perms != "0600" {
-				t.Errorf("git creds perms = %v, want 0600", tmpl.Perms)
+			// Nomad writes the file as root; the agent image runs as uid 1000.
+			if tmpl.Perms != nil {
+				t.Errorf("git creds perms = %v, want the world-readable default", *tmpl.Perms)
 			}
 		}
 	}
@@ -140,6 +146,32 @@ func TestCreateAgentJobSpec(t *testing.T) {
 	}
 	if !sawGitToken {
 		t.Fatal("git credential template was not rendered")
+	}
+}
+
+func TestGitCredentialsTemplateOmitsAbsentFields(t *testing.T) {
+	render := func(fields map[string]any) string {
+		t.Helper()
+		secret := func(string) map[string]any {
+			return map[string]any{"Data": map[string]any{"data": fields}}
+		}
+		// consul-template resolves .Data on a struct; a map behaves the same here.
+		tmpl, err := template.New("creds").Funcs(template.FuncMap{"secret": secret}).
+			Parse(*gitCredentialsTemplate("secret/data/git", "noop").EmbeddedTmpl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if err := tmpl.Execute(&out, nil); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+	if got, want := render(map[string]any{"username": "u", "password": "p"}), "export GIT_USERNAME=\"u\"\nexport GIT_PASSWORD=\"p\""; got != want {
+		t.Errorf("password secret rendered %q, want %q", got, want)
+	}
+	if got, want := render(map[string]any{"token": "t"}), "export GIT_TOKEN=\"t\""; got != want {
+		t.Errorf("token secret rendered %q, want %q", got, want)
 	}
 }
 
@@ -254,6 +286,11 @@ func TestFollowUpBuildJobConfig(t *testing.T) {
 	if cfg == nil || cfg.Kind != types.JobKindBuild || cfg.GitRef != "agent/jobforge-abc" || cfg.ImageName != "service" {
 		t.Fatalf("follow-up %+v", cfg)
 	}
+	parent.AgentResult.Status = types.AgentStatusChangesRequired
+	if cfg, err = FollowUpBuildJobConfig(parent); err != nil || cfg != nil {
+		t.Fatalf("expected skip when the review requires changes, cfg=%+v err=%v", cfg, err)
+	}
+	parent.AgentResult.Status = "succeeded"
 	parent.AgentResult.DockerfilePresent = false
 	cfg, err = FollowUpBuildJobConfig(parent)
 	if err != nil || cfg != nil {

@@ -30,13 +30,12 @@ agent:
     memory: "4096"
     disk: "20480"
   # After the agent pushes, jobforge runs a normal build/test job on that
-  # branch when the Dockerfile exists. Omit this block to skip that check.
+  # branch when the Dockerfile exists and the review did not end in "Changes
+  # required". The image is tagged with the build job id. Omit to skip.
   follow_up_build:
     enabled: true
     dockerfile_path: Dockerfile
     image_name: service
-    image_tags:
-      - latest
     registry_url: registry.cluster:5000/service
     test:
       commands:
