@@ -29,6 +29,7 @@ checks:
     scope: ["**/*.go", go.mod, go.sum]
     required: true
     covers: ["**/*_test.go"]
+    excludes: ["test/integration/**"]
     coverage_inputs: {}
     ci:
       workflow: .github/workflows/ci.yml
@@ -52,7 +53,7 @@ checks:
     ci:
       workflow: .github/workflows/ci.yml
       job: Test and Lint
-      steps: [Security scan]
+      steps: [Run linter]
   - id: integration-tests
     scope: ["**/*.go", go.mod, go.sum]
     required: false

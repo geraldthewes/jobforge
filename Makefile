@@ -102,7 +102,7 @@ benchmark: ## Run benchmarks
 # Code quality targets
 lint: ## Run linter
 	@echo "Running linter..."
-	@which golangci-lint > /dev/null || curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b $(shell go env GOPATH)/bin v1.54.2
+	@which golangci-lint > /dev/null || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 	@golangci-lint run
 
 fmt: ## Format code
@@ -116,7 +116,7 @@ vet: ## Run go vet
 
 security: ## Run security scan
 	@echo "Running security scan..."
-	@which gosec > /dev/null || go install github.com/securecodewarrior/gosec/v2/cmd/gosec@latest
+	@which gosec > /dev/null || go install github.com/securego/gosec/v2/cmd/gosec@latest
 	@gosec ./...
 
 # Dependency management
