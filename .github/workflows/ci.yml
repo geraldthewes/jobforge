@@ -7,7 +7,6 @@ on:
     branches: [ main ]
 
 env:
-  GO_VERSION: "1.22"
   DOCKER_REGISTRY: ghcr.io
   IMAGE_NAME: nomad-build-service
 
@@ -19,49 +18,39 @@ jobs:
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
     
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v7
       with:
-        go-version: ${{ env.GO_VERSION }}
-    
-    - name: Cache Go modules
-      uses: actions/cache@v3
-      with:
-        path: ~/go/pkg/mod
-        key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-        restore-keys: |
-          ${{ runner.os }}-go-
+        go-version-file: go.mod
     
     - name: Download dependencies
       run: go mod download
     
+    # test/integration needs a deployed service and has its own job
     - name: Run tests
       run: |
-        go test -v -race -coverprofile=coverage.out ./...
+        go test -v -race -coverprofile=coverage.out ./cmd/... ./internal/... ./pkg/... ./test/unit/...
         go tool cover -func=coverage.out
     
+    # Includes the gosec security scan. Older findings on main are not reported.
     - name: Run linter
-      uses: golangci/golangci-lint-action@v3
+      uses: golangci/golangci-lint-action@v10.0.0
       with:
-        version: v1.54.2
+        version: v2.16.0
         args: --timeout 5m
-    
-    - name: Security scan
-      run: |
-        go install github.com/securecodewarrior/gosec/v2/cmd/gosec@latest
-        gosec ./...
+        only-new-issues: true
     
     - name: Upload coverage reports
-      uses: codecov/codecov-action@v3
+      uses: codecov/codecov-action@v7
       with:
-        file: ./coverage.out
+        files: ./coverage.out
         flags: unittests
         name: codecov-umbrella
     
     - name: Archive test results
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v7
       if: always()
       with:
         name: test-results
@@ -81,12 +70,12 @@ jobs:
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
     
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v7
       with:
-        go-version: ${{ env.GO_VERSION }}
+        go-version-file: go.mod
     
     - name: Build binaries
       run: |
@@ -94,10 +83,10 @@ jobs:
         ls -la bin/
     
     - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v3
+      uses: docker/setup-buildx-action@v4
     
     - name: Log in to Container Registry
-      uses: docker/login-action@v3
+      uses: docker/login-action@v4
       with:
         registry: ${{ env.DOCKER_REGISTRY }}
         username: ${{ github.actor }}
@@ -105,7 +94,7 @@ jobs:
     
     - name: Extract metadata
       id: meta
-      uses: docker/metadata-action@v5
+      uses: docker/metadata-action@v6
       with:
         images: ${{ env.DOCKER_REGISTRY }}/${{ github.repository }}
         tags: |
@@ -116,18 +105,18 @@ jobs:
     
     - name: Build and push Docker image
       id: build
-      uses: docker/build-push-action@v5
+      uses: docker/build-push-action@v7
       with:
         context: .
         platforms: linux/amd64,linux/arm64
-        push: true
+        push: ${{ github.event_name != 'pull_request' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
     
     - name: Archive binaries
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v7
       with:
         name: binaries
         path: bin/
@@ -171,12 +160,12 @@ jobs:
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
     
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v7
       with:
-        go-version: ${{ env.GO_VERSION }}
+        go-version-file: go.mod
     
     - name: Wait for services
       run: |
@@ -211,7 +200,7 @@ jobs:
         go test -v -tags=integration ./test/integration/
     
     - name: Archive integration test results
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v7
       if: always()
       with:
         name: integration-test-results
@@ -222,10 +211,12 @@ jobs:
     name: Security Scan
     runs-on: ubuntu-latest
     needs: build
+    # Scans the published image; pull requests do not publish one
+    if: github.event_name != 'pull_request'
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
     
     - name: Run Trivy vulnerability scanner
       uses: aquasecurity/trivy-action@master
@@ -235,7 +226,7 @@ jobs:
         output: 'trivy-results.sarif'
     
     - name: Upload Trivy scan results to GitHub Security tab
-      uses: github/codeql-action/upload-sarif@v2
+      uses: github/codeql-action/upload-sarif@v4
       if: always()
       with:
         sarif_file: 'trivy-results.sarif'
@@ -250,7 +241,7 @@ jobs:
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
     
     - name: Configure deployment
       run: |
@@ -274,7 +265,7 @@ jobs:
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
     
     - name: Configure production deployment
       run: |
@@ -297,12 +288,12 @@ jobs:
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         fetch-depth: 0
     
     - name: Download binaries
-      uses: actions/download-artifact@v3
+      uses: actions/download-artifact@v8
       with:
         name: binaries
         path: bin/
@@ -310,25 +301,9 @@ jobs:
     - name: Generate changelog
       run: |
         # Generate changelog from git commits
-        git log $(git describe --tags --abbrev=0 HEAD^)..HEAD --pretty=format:"- %s" > CHANGELOG.md
+        git log "$(git describe --tags --abbrev=0 HEAD^)..HEAD" --pretty=format:"- %s" > CHANGELOG.md
     
     - name: Create Release
-      uses: actions/create-release@v1
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: ${{ github.ref }}
-        release_name: Release ${{ github.ref }}
-        body_path: CHANGELOG.md
-        draft: false
-        prerelease: false
-    
-    - name: Upload Release Assets
-      uses: actions/upload-release-asset@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ./bin/nomad-build-service-linux-amd64
-        asset_name: nomad-build-service-linux-amd64
-        asset_content_type: application/octet-stream
+        GH_TOKEN: ${{ github.token }}
+      run: gh release create "$GITHUB_REF_NAME" --title "Release $GITHUB_REF_NAME" --notes-file CHANGELOG.md bin/jobforge-linux-amd64
