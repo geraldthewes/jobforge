@@ -185,7 +185,7 @@ curl http://localhost:8080/health
 
 ### Prerequisites
 
-- Go 1.22+
+- Go 1.25.4+
 - Nomad 1.10+ with Docker driver
 - Consul for configuration storage
 - Vault for secret management
