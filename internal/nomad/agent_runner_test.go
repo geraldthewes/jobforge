@@ -98,7 +98,7 @@ func TestRunnerEmitsResultOnTerm(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		err = <-done
-		t.Fatalf("runner did not exit after SIGTERM:\n%s", output.String())
+		t.Fatalf("runner did not exit after SIGTERM (err=%v):\n%s", err, output.String())
 	}
 	text := output.String()
 	if !strings.Contains(text, "AGENT_TIMEOUT 1 exceeded") {

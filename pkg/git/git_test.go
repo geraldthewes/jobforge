@@ -9,8 +9,11 @@ import (
 
 func TestMain(m *testing.M) {
 	// Ignore developer url.insteadOf rewrites so remote URLs stay literal.
-	os.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for key, value := range map[string]string{"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"} {
+		if err := os.Setenv(key, value); err != nil {
+			panic(err)
+		}
+	}
 	os.Exit(m.Run())
 }
 
