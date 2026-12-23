@@ -14,24 +14,50 @@
 # SOURCED_REVIEW_DIR is a path inside the build context, not a host path.
 # The default expects a directory named sourced-review in that context.
 #
-# The opencode CLI is installed from the npm package @opencode/cli, which is the
-# package named in OpenCode's CI example. Headless flags used by the runner are
+# opencode is installed with npm (@opencode/cli, published by the opencode
+# maintainers with build provenance) in a build stage. The package ships a
+# native binary, so only that binary is copied: Node and npm stay out of the
+# final image. Headless flags used by the runner are
 # `opencode run --standalone --auto` (see https://opencode.ai/docs/cli/commands).
+#
+# Keep this image clean: run Trivy on it before pushing, as `make docker-scan`
+# does for the service image.
 
-FROM python:3.12-slim-bookworm
+ARG OPENCODE_VERSION=2.6.7
+ARG TEA_VERSION=0.16.0
+
+# Gitea tea CLI, built from source: the release binaries use an older Go and
+# golang.org/x/net with known vulnerabilities. The runner does not use tea.
+FROM golang:1.27.5-trixie AS tea
+ARG TEA_VERSION
+RUN git clone --depth 1 --branch "v${TEA_VERSION}" https://gitea.com/gitea/tea.git /src
+WORKDIR /src
+RUN go get golang.org/x/net@latest golang.org/x/crypto@latest \
+    && go mod tidy \
+    && CGO_ENABLED=0 go build -trimpath \
+        -ldflags "-s -w -X gitea.dev/tea/modules/version.Version=${TEA_VERSION}" \
+        -o /tea .
+
+FROM node:26-trixie-slim AS opencode
+ARG OPENCODE_VERSION
+RUN npm install --global "@opencode/cli@${OPENCODE_VERSION}" \
+    && cp "$(readlink -f "$(command -v opencode)")" /opencode
+
+FROM python:3.15-slim-trixie
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# apt-get upgrade picks up security fixes not yet in the base image.
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
         bash \
         ca-certificates \
         coreutils \
         curl \
         git \
-        gnupg \
         jq \
     && rm -rf /var/lib/apt/lists/*
 
@@ -45,26 +71,17 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     && apt-get install -y --no-install-recommends gh \
     && rm -rf /var/lib/apt/lists/*
 
-# Gitea tea CLI. Pinned; the runner does not require `tea login`.
-ARG TEA_VERSION=0.16.0
-RUN curl -fsSL -o /usr/local/bin/tea \
-        "https://dl.gitea.com/tea/${TEA_VERSION}/tea-${TEA_VERSION}-linux-$(dpkg --print-architecture | sed 's/armhf/arm/;s/aarch64/arm64/')" \
-    && chmod 0755 /usr/local/bin/tea
+COPY --from=tea /tea /usr/local/bin/tea
+COPY --from=opencode /opencode /usr/local/bin/opencode
 
-# Node is required by the published OpenCode CLI package.
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
-    && npm install --global @opencode/cli \
-    && rm -rf /var/lib/apt/lists/*
-
-# uv installs sourced-review into the image Python. The catalog stays on disk
-# because it is not part of the packaged distribution.
+# uv installs sourced-review into the image Python and is not kept in the
+# image. The catalog stays on disk because it is not part of the packaged
+# distribution.
 ENV UV_BREAK_SYSTEM_PACKAGES=1
-RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
-
 ARG SOURCED_REVIEW_DIR=sourced-review
 COPY ${SOURCED_REVIEW_DIR} /opt/sourced-review
-RUN uv pip install --system -e /opt/sourced-review \
+RUN --mount=from=ghcr.io/astral-sh/uv:0.14.0,source=/uv,target=/usr/local/bin/uv \
+    uv pip install --system -e /opt/sourced-review \
     && test -f /opt/sourced-review/catalog/catalog.yaml
 
 RUN useradd --create-home --uid 1000 --shell /bin/bash agent \
