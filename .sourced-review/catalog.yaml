@@ -59,7 +59,3 @@ checks:
     required: false
     covers: ["test/integration/*_test.go"]
     coverage_inputs: {}
-    ci:
-      workflow: .github/workflows/ci.yml
-      job: Integration Tests
-      steps: [Run integration tests]
