@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.25.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 # Install build dependencies
 RUN apk add --no-cache git ca-certificates
@@ -23,10 +23,12 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     ./cmd/server
 
 # Final stage
-FROM alpine:3.22
+FROM alpine:3.25
 
-# Install runtime dependencies
-RUN apk add --no-cache \
+# Upgrade base packages (picks up security fixes not yet in the base image)
+# and install runtime dependencies
+RUN apk upgrade --no-cache && \
+    apk add --no-cache \
     ca-certificates \
     tzdata \
     && rm -rf /var/cache/apk/*
