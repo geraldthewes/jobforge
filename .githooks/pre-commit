@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Checks staged changes: formatting, lint (new issues only) and secrets.
+# Install with `make hooks`. Skip once with `git commit --no-verify`.
+set -euo pipefail
+
+BIN="$(go env GOPATH)/bin"
+
+staged_go=$(git diff --cached --name-only --diff-filter=ACMR -- '*.go')
+if [ -n "$staged_go" ]; then
+  # shellcheck disable=SC2086
+  unformatted=$(gofmt -l $staged_go)
+  if [ -n "$unformatted" ]; then
+    echo "pre-commit: these files need gofmt:" >&2
+    echo "$unformatted" >&2
+    exit 1
+  fi
+
+  # Includes gosec. Reports only issues in changes since HEAD.
+  "$BIN/golangci-lint" run --new-from-rev HEAD ./...
+fi
+
+"$BIN/gitleaks" git --pre-commit --staged --redact --no-banner .

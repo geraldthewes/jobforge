@@ -1422,6 +1422,23 @@ nomad job run jobforge-service.nomad
 go test ./...
 ```
 
+### Git Hooks
+
+Install once per clone:
+
+```bash
+make hooks
+```
+
+This installs golangci-lint, gitleaks and govulncheck, and points git at `.githooks/`:
+
+- **pre-commit**: `gofmt` on staged Go files, golangci-lint (including gosec) on changes since `HEAD`, and gitleaks on staged changes. Lint looks at the working tree, so unstaged edits are checked too.
+- **pre-push**: unit tests with `-race` (same packages as CI) and govulncheck.
+
+Skip once with `--no-verify`. CI still runs the unit tests and lint on every pull request.
+
+`make docker-push` scans the image with Trivy (`make docker-scan`) before pushing, and stops on HIGH or CRITICAL vulnerabilities that have a fix.
+
 ### Development Environment
 
 ```bash

@@ -33,7 +33,7 @@ GOARCH=$(shell go env GOARCH)
 DOCKER_REGISTRY?=${REGISTRY_URL}
 DOCKER_TAG=${DOCKER_REGISTRY}/${IMAGE_NAME}:${VERSION}
 
-.PHONY: help build clean test lint docker-build docker-push deploy-dev deploy-prod
+.PHONY: help build clean test lint hooks docker-build docker-scan docker-push deploy-dev deploy-prod
 
 # Default target
 help: ## Show this help message
@@ -119,6 +119,14 @@ security: ## Run security scan
 	@which gosec > /dev/null || go install github.com/securego/gosec/v2/cmd/gosec@latest
 	@gosec ./...
 
+hooks: ## Install git hooks (.githooks) and the tools they use
+	@echo "Installing git hook tools..."
+	@go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+	@go install github.com/zricethezav/gitleaks/v8@v8.30.1
+	@go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+	@git config core.hooksPath .githooks
+	@echo "Git hooks installed"
+
 # Dependency management
 deps: ## Download dependencies
 	@echo "Downloading dependencies..."
@@ -146,7 +154,15 @@ docker-build-multi: ## Build multi-platform Docker image
 	@echo "Building multi-platform Docker image..."
 	@docker buildx build --platform linux/amd64,linux/arm64 -t ${DOCKER_TAG} --push .
 
-docker-push: docker-build version-tag ## Push Docker image to registry and create version tag
+# Pinned by digest: trivy images were tampered with in March 2026
+TRIVY_IMAGE=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+docker-scan: ## Scan the Docker image for HIGH/CRITICAL vulnerabilities that have a fix
+	@echo "Scanning Docker image: ${IMAGE_NAME}:${VERSION}"
+	@docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v $${HOME}/.cache/trivy:/root/.cache/trivy \
+		${TRIVY_IMAGE} image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed ${IMAGE_NAME}:${VERSION}
+
+docker-push: docker-build docker-scan version-tag ## Push Docker image to registry and create version tag
 	@echo "Pushing Docker image to registry..."
 	@docker tag ${IMAGE_NAME}:${VERSION} ${DOCKER_TAG}
 	@docker push ${DOCKER_TAG}

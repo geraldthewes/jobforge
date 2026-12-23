@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs the unit tests and checks dependencies for known vulnerabilities.
+# Install with `make hooks`. Skip once with `git push --no-verify`.
+set -euo pipefail
+
+BIN="$(go env GOPATH)/bin"
+
+# Same packages as CI; test/integration needs a deployed service.
+go test -race ./cmd/... ./internal/... ./pkg/... ./test/unit/...
+
+"$BIN/govulncheck" ./...
