@@ -246,9 +246,11 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 						Name:   "main",
 						Driver: "docker",
 						Config: map[string]interface{}{
-							"image":      "quay.io/buildah/stable:latest",
-							"command":    "/bin/bash",
-							"args":       []string{"-c", strings.Join(buildCommands, "\n")},
+							"image":   "quay.io/buildah/stable:latest",
+							"command": "/bin/bash",
+							// Nomad parses ${...} in the task config as HCL and rejects
+							// shell forms such as ${VAR:-}. $${ reaches the shell as ${.
+							"args":       []string{"-c", strings.ReplaceAll(strings.Join(buildCommands, "\n"), "${", "$${")},
 							"privileged": true, // Use privileged for simpler overlay without fuse-overlayfs
 							"volumes": []string{
 								"/opt/nomad/data/buildah-cache:/var/lib/containers:rw", // Persistent layer cache

@@ -376,3 +376,24 @@ func testNomadClient() *Client {
 		logger: logger,
 	}
 }
+
+// Nomad parses ${...} in the task config as HCL. Shell forms such as
+// ${VAR:-default} fail that parse, so they must reach Nomad as $${...}.
+func TestBuildScriptEscapesNomadInterpolation(t *testing.T) {
+	nc := &Client{config: &config.Config{}, logger: logrus.New()}
+	spec, err := nc.createBuildJobSpec(&types.Job{ID: "job-1", Config: types.JobConfig{
+		RepoURL: "https://github.com/example/service.git", GitRef: "main",
+		DockerfilePath: "Dockerfile", ImageName: "service", ImageTags: []string{"v1"},
+		RegistryURL: "registry.example/service",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := spec.TaskGroups[0].Tasks[0].Config["args"].([]string)[1]
+	if !strings.Contains(script, "$${GIT_TOKEN:-") {
+		t.Errorf("the credentials lines are not escaped:\n%s", script)
+	}
+	if strings.Contains(strings.ReplaceAll(script, "$${", ""), "${") {
+		t.Errorf("the script has an unescaped ${:\n%s", script)
+	}
+}
