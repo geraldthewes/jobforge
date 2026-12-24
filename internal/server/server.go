@@ -26,17 +26,17 @@ import (
 
 // Server represents the API server
 type Server struct {
-	config     *config.Config
+	config      *config.Config
 	nomadClient *nomad.Client
-	storage    *storage.ConsulStorage
-	logger     *logrus.Logger
+	storage     *storage.ConsulStorage
+	logger      *logrus.Logger
 
 	// WebSocket connections for log streaming
 	wsConnections map[string][]*websocket.Conn
 	wsMutex       sync.RWMutex
 
 	// Job-level mutexes to prevent concurrent updates to the same job
-	jobMutexes map[string]*sync.Mutex
+	jobMutexes   map[string]*sync.Mutex
 	jobMutexLock sync.RWMutex
 
 	// WebSocket upgrader
@@ -50,11 +50,11 @@ type Server struct {
 func (s *Server) getJobMutex(jobID string) *sync.Mutex {
 	s.jobMutexLock.Lock()
 	defer s.jobMutexLock.Unlock()
-	
+
 	if mutex, exists := s.jobMutexes[jobID]; exists {
 		return mutex
 	}
-	
+
 	mutex := &sync.Mutex{}
 	s.jobMutexes[jobID] = mutex
 	return mutex
@@ -158,7 +158,7 @@ func (s *Server) Start(ctx context.Context) error {
 // handleSubmitJob handles job submission requests
 func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 	startTime := time.Now()
-	
+
 	// Log incoming REST API request
 	s.logger.WithFields(map[string]interface{}{
 		"method":      r.Method,
@@ -167,7 +167,7 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		"interface":   "REST",
 		"endpoint":    "submitJob",
 	}).Info("REST API request received")
-	
+
 	if r.Method != http.MethodPost {
 		duration := time.Since(startTime)
 		s.logger.WithFields(map[string]interface{}{
@@ -181,7 +181,7 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	var req types.SubmitJobRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		duration := time.Since(startTime)
@@ -197,7 +197,7 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, "Invalid request body", http.StatusBadRequest, err.Error())
 		return
 	}
-	
+
 	// Log full request details at debug level
 	if s.logger.Level >= logrus.DebugLevel {
 		reqJSON, _ := json.MarshalIndent(req, "", "  ")
@@ -207,7 +207,7 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 			"request":     string(reqJSON),
 		}).Debug("Submit job request details")
 	}
-	
+
 	// Validate required fields
 	if err := validateJobConfig(&req.JobConfig); err != nil {
 		duration := time.Since(startTime)
@@ -257,7 +257,7 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, "Failed to create job", http.StatusInternalServerError, err.Error())
 		return
 	}
-	
+
 	// Store job in Consul
 	if err := s.storage.StoreJob(job); err != nil {
 		duration := time.Since(startTime)
@@ -274,14 +274,14 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, "Failed to store job", http.StatusInternalServerError, err.Error())
 		return
 	}
-	
+
 	response := types.SubmitJobResponse{
 		JobID:  job.ID,
 		Status: job.Status,
 	}
-	
+
 	s.writeJSONResponse(w, response)
-	
+
 	duration := time.Since(startTime)
 	s.logger.WithFields(map[string]interface{}{
 		"method":      r.Method,
@@ -301,13 +301,13 @@ func (s *Server) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	var req types.GetStatusRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.writeErrorResponse(w, "Invalid request body", http.StatusBadRequest, err.Error())
 		return
 	}
-	
+
 	// Log request details at debug level
 	if s.logger.Level >= logrus.DebugLevel {
 		reqJSON, _ := json.MarshalIndent(req, "", "  ")
@@ -317,14 +317,14 @@ func (s *Server) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 			"request":     string(reqJSON),
 		}).Debug("Get status request details")
 	}
-	
+
 	// Get job from storage
 	job, err := s.storage.GetJob(req.JobID)
 	if err != nil {
 		s.writeErrorResponse(w, "Job not found", http.StatusNotFound, err.Error())
 		return
 	}
-	
+
 	// Update job status from Nomad
 	updatedJob, err := s.refreshJob(job.ID)
 	if err != nil {
@@ -361,13 +361,13 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	var req types.GetLogsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.writeErrorResponse(w, "Invalid request body", http.StatusBadRequest, err.Error())
 		return
 	}
-	
+
 	// Log request details at debug level
 	if s.logger.Level >= logrus.DebugLevel {
 		reqJSON, _ := json.MarshalIndent(req, "", "  ")
@@ -377,7 +377,7 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 			"request":     string(reqJSON),
 		}).Debug("Get logs request details")
 	}
-	
+
 	// Serialize with the job monitor so a stale copy is never written back
 	unlock := s.lockJob(req.JobID)
 	defer unlock()
@@ -388,7 +388,7 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, "Job not found", http.StatusNotFound, err.Error())
 		return
 	}
-	
+
 	// Preserve any python-executor output that was appended via ReportTestResult
 	// before fetching fresh logs from Nomad (which would overwrite them)
 	pythonOutput := extractPythonTestOutput(job.Logs.Test)
@@ -448,7 +448,7 @@ func (s *Server) handleStreamLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "job_id parameter required", http.StatusBadRequest)
 		return
 	}
-	
+
 	// Upgrade to WebSocket
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -456,12 +456,12 @@ func (s *Server) handleStreamLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-	
+
 	// Add connection to tracking
 	s.wsMutex.Lock()
 	s.wsConnections[jobID] = append(s.wsConnections[jobID], conn)
 	s.wsMutex.Unlock()
-	
+
 	// Remove connection when done
 	defer func() {
 		s.wsMutex.Lock()
@@ -477,7 +477,7 @@ func (s *Server) handleStreamLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		s.wsMutex.Unlock()
 	}()
-	
+
 	// Stream logs
 	s.streamJobLogs(conn, jobID)
 }
@@ -488,13 +488,13 @@ func (s *Server) handleKillJob(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	var req types.KillJobRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.writeErrorResponse(w, "Invalid request body", http.StatusBadRequest, err.Error())
 		return
 	}
-	
+
 	// Log request details at debug level
 	if s.logger.Level >= logrus.DebugLevel {
 		reqJSON, _ := json.MarshalIndent(req, "", "  ")
@@ -504,7 +504,7 @@ func (s *Server) handleKillJob(w http.ResponseWriter, r *http.Request) {
 			"request":     string(reqJSON),
 		}).Debug("Kill job request details")
 	}
-	
+
 	// Serialize with the job monitor so a stale copy is never written back
 	unlock := s.lockJob(req.JobID)
 	defer unlock()
@@ -515,11 +515,11 @@ func (s *Server) handleKillJob(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, "Job not found", http.StatusNotFound, err.Error())
 		return
 	}
-	
+
 	// Kill job in Nomad
 	err = s.nomadClient.KillJob(job)
 	success := err == nil
-	
+
 	var message string
 	if success {
 		message = "Job killed successfully"
@@ -530,13 +530,13 @@ func (s *Server) handleKillJob(w http.ResponseWriter, r *http.Request) {
 	} else {
 		message = fmt.Sprintf("Failed to kill job: %v", err)
 	}
-	
+
 	response := types.KillJobResponse{
 		JobID:   req.JobID,
 		Success: success,
 		Message: message,
 	}
-	
+
 	s.writeJSONResponse(w, response)
 }
 
@@ -546,13 +546,13 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	var req types.CleanupRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.writeErrorResponse(w, "Invalid request body", http.StatusBadRequest, err.Error())
 		return
 	}
-	
+
 	// Log request details at debug level
 	if s.logger.Level >= logrus.DebugLevel {
 		reqJSON, _ := json.MarshalIndent(req, "", "  ")
@@ -562,10 +562,10 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 			"request":     string(reqJSON),
 		}).Debug("Cleanup request details")
 	}
-	
+
 	var cleanedJobs []string
 	var err error
-	
+
 	if req.All {
 		cleanedJobs, err = s.cleanupZombieJobs()
 	} else if req.JobID != "" {
@@ -574,19 +574,19 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 			cleanedJobs = []string{req.JobID}
 		}
 	}
-	
+
 	success := err == nil
 	message := "Cleanup completed"
 	if !success {
 		message = fmt.Sprintf("Cleanup failed: %v", err)
 	}
-	
+
 	response := types.CleanupResponse{
 		Success:     success,
 		CleanedJobs: cleanedJobs,
 		Message:     message,
 	}
-	
+
 	s.writeJSONResponse(w, response)
 }
 
@@ -596,13 +596,13 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	var req types.GetHistoryRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.writeErrorResponse(w, "Invalid request body", http.StatusBadRequest, err.Error())
 		return
 	}
-	
+
 	// Log request details at debug level
 	if s.logger.Level >= logrus.DebugLevel {
 		reqJSON, _ := json.MarshalIndent(req, "", "  ")
@@ -612,7 +612,7 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request) {
 			"request":     string(reqJSON),
 		}).Debug("Get history request details")
 	}
-	
+
 	// Set defaults
 	if req.Limit <= 0 {
 		req.Limit = 50
@@ -620,39 +620,39 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request) {
 	if req.Offset < 0 {
 		req.Offset = 0
 	}
-	
+
 	jobs, total, err := s.storage.GetJobHistory(req.Limit, req.Offset)
 	if err != nil {
 		s.writeErrorResponse(w, "Failed to get job history", http.StatusInternalServerError, err.Error())
 		return
 	}
-	
+
 	response := types.GetHistoryResponse{
 		Jobs:  jobs,
 		Total: total,
 	}
-	
+
 	s.writeJSONResponse(w, response)
 }
 
 // handleHealth handles health check requests
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	services := make(map[string]string)
-	
+
 	// Check Nomad connectivity
 	if err := s.nomadClient.Health(); err != nil {
 		services["nomad"] = "unhealthy"
 	} else {
 		services["nomad"] = "healthy"
 	}
-	
+
 	// Check Consul connectivity
 	if err := s.storage.Health(); err != nil {
 		services["consul"] = "unhealthy"
 	} else {
 		services["consul"] = "healthy"
 	}
-	
+
 	// Overall health status
 	status := "healthy"
 	for _, serviceStatus := range services {
@@ -661,17 +661,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	
+
 	response := types.HealthResponse{
 		Status:    status,
 		Services:  services,
 		Timestamp: time.Now().Format(time.RFC3339),
 	}
-	
+
 	if status != "healthy" {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
-	
+
 	s.writeJSONResponse(w, response)
 }
 
@@ -679,7 +679,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	// Simple readiness check - service is ready if it can respond
 	response := map[string]string{
-		"status": "ready",
+		"status":    "ready",
 		"timestamp": time.Now().Format(time.RFC3339),
 	}
 	s.writeJSONResponse(w, response)
@@ -697,13 +697,13 @@ func (s *Server) writeJSONResponse(w http.ResponseWriter, data interface{}) {
 func (s *Server) writeErrorResponse(w http.ResponseWriter, message string, code int, details string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	
+
 	response := types.ErrorResponse{
 		Error:   message,
 		Code:    code,
 		Details: details,
 	}
-	
+
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		s.logger.WithError(err).Error("Failed to encode error response")
 	}
@@ -712,9 +712,9 @@ func (s *Server) writeErrorResponse(w http.ResponseWriter, message string, code 
 func (s *Server) streamJobLogs(conn *websocket.Conn, jobID string) {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
-	
+
 	var lastLogCount int
-	
+
 	for {
 		select {
 		case <-ticker.C:
@@ -723,13 +723,13 @@ func (s *Server) streamJobLogs(conn *websocket.Conn, jobID string) {
 				s.logger.WithError(err).Warn("Failed to get job for log streaming")
 				continue
 			}
-			
+
 			// Get updated logs from Nomad
 			logs, err := s.nomadClient.GetJobLogs(job)
 			if err != nil {
 				continue
 			}
-			
+
 			// Send new log entries
 			totalLogs := len(logs.Build) + len(logs.Test) + len(logs.Publish)
 			if totalLogs > lastLogCount {
@@ -746,7 +746,7 @@ func (s *Server) streamJobLogs(conn *websocket.Conn, jobID string) {
 						return
 					}
 				}
-				
+
 				// Send test logs
 				buildLogCount := len(logs.Build)
 				for i := max(0, lastLogCount-buildLogCount); i < len(logs.Test); i++ {
@@ -761,7 +761,7 @@ func (s *Server) streamJobLogs(conn *websocket.Conn, jobID string) {
 						return
 					}
 				}
-				
+
 				// Send publish logs
 				testLogStart := buildLogCount + len(logs.Test)
 				for i := max(0, lastLogCount-testLogStart); i < len(logs.Publish); i++ {
@@ -776,10 +776,10 @@ func (s *Server) streamJobLogs(conn *websocket.Conn, jobID string) {
 						return
 					}
 				}
-				
+
 				lastLogCount = totalLogs
 			}
-			
+
 			// Stop streaming if job is finished
 			if job.Status == types.StatusSucceeded || job.Status == types.StatusFailed {
 				return
@@ -838,9 +838,9 @@ func (s *Server) refreshLockedJob(job *types.Job) (*types.Job, error) {
 func (s *Server) backgroundJobMonitor(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second) // Check job status every 5 seconds
 	defer ticker.Stop()
-	
+
 	s.logger.Info("Starting background job monitoring")
-	
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -852,9 +852,9 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 				s.logger.WithError(err).Warn("Failed to list jobs during monitoring")
 				continue
 			}
-			
+
 			activeJobs := 0
-			
+
 			for _, jobID := range jobIDs {
 				// Get the job details
 				job, err := s.storage.GetJob(jobID)
@@ -862,14 +862,14 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 					s.logger.WithError(err).WithField("job_id", jobID).Warn("Failed to get job during monitoring")
 					continue
 				}
-				
+
 				// Only monitor jobs that are not in final states
 				if job.Status != types.StatusSucceeded && job.Status != types.StatusFailed {
 					activeJobs++
-					
+
 					// Lock the job to prevent concurrent updates
 					unlock := s.lockJob(job.ID)
-					
+
 					// Re-fetch job after acquiring lock (it might have been updated)
 					freshJob, err := s.storage.GetJob(job.ID)
 					if err != nil {
@@ -877,7 +877,7 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 						s.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to re-fetch job during monitoring")
 						continue
 					}
-					
+
 					oldStatus := freshJob.Status
 					oldPhase := freshJob.CurrentPhase
 
@@ -902,7 +902,7 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 						unlock()
 						continue
 					}
-					
+
 					// Update job status which will trigger phase transitions
 					_, err = s.refreshLockedJob(freshJob)
 					if err != nil {
@@ -921,11 +921,11 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 						s.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to update job status during monitoring")
 						continue
 					}
-					
+
 					unlock()
 				}
 			}
-			
+
 			if activeJobs > 0 {
 				s.logger.WithField("active_jobs", activeJobs).Debug("Monitoring active jobs")
 			}
@@ -985,7 +985,7 @@ func (s *Server) cleanupSingleJob(jobID string) error {
 	if err != nil {
 		return err
 	}
-	
+
 	return s.nomadClient.CleanupJob(job)
 }
 
@@ -1020,6 +1020,7 @@ func (s *Server) convertJobToHistory(job *types.Job) *types.JobHistory {
 
 	return history
 }
+
 // handlePruneStorage handles storage prune requests
 func (s *Server) handlePruneStorage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -1290,7 +1291,7 @@ func validateBuildJobConfig(config *types.JobConfig) error {
 	if config.RegistryURL == "" {
 		return fmt.Errorf("registry_url is required")
 	}
-	
+
 	// Validate test configuration if provided
 	if config.Test != nil {
 		// Validate at least one testing mode is specified
@@ -1450,7 +1451,8 @@ func validateVaultSecrets(prefix string, secrets []types.VaultSecret, policies [
 
 // handleJobResource handles RESTful job resource endpoints
 // Routes: GET /json/job/{jobID}/status, GET /json/job/{jobID}/logs,
-//         GET /json/job/{jobID}/test-endpoint, POST /json/job/{jobID}/test-result
+//
+//	GET /json/job/{jobID}/test-endpoint, POST /json/job/{jobID}/test-result
 func (s *Server) handleJobResource(w http.ResponseWriter, r *http.Request) {
 	// Parse URL path: /json/job/{jobID}/{resource}
 	path := r.URL.Path
@@ -1503,7 +1505,7 @@ func (s *Server) handleJobResource(w http.ResponseWriter, r *http.Request) {
 // handleJobStatus handles GET /json/job/{jobID}/status
 func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request, jobID string) {
 	startTime := time.Now()
-	
+
 	s.logger.WithFields(map[string]interface{}{
 		"method":      r.Method,
 		"uri":         r.RequestURI,
@@ -1512,7 +1514,7 @@ func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request, jobID s
 		"endpoint":    "getStatus",
 		"job_id":      jobID,
 	}).Info("REST API status request received")
-	
+
 	job, err := s.storage.GetJob(jobID)
 	if err != nil {
 		duration := time.Since(startTime)
@@ -1529,7 +1531,7 @@ func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request, jobID s
 		s.writeErrorResponse(w, "Failed to get job", http.StatusInternalServerError, "")
 		return
 	}
-	
+
 	if job == nil {
 		duration := time.Since(startTime)
 		s.logger.WithFields(map[string]interface{}{
@@ -1544,7 +1546,7 @@ func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request, jobID s
 		s.writeErrorResponse(w, "Job not found", http.StatusNotFound, "")
 		return
 	}
-	
+
 	// Update job status before returning
 	updatedJob, err := s.refreshJob(jobID)
 	if err != nil {
@@ -1570,14 +1572,14 @@ func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request, jobID s
 		Result:        updatedJob.AgentResult,
 		FollowUpJobID: updatedJob.FollowUpJobID,
 	}
-	
+
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		s.logger.WithError(err).Error("Failed to encode status response")
 		s.writeErrorResponse(w, "Failed to encode response", http.StatusInternalServerError, "")
 		return
 	}
-	
+
 	duration := time.Since(startTime)
 	s.logger.WithFields(map[string]interface{}{
 		"method":      r.Method,
@@ -1595,7 +1597,7 @@ func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request, jobID s
 // handleJobLogs handles GET /json/job/{jobID}/logs
 func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request, jobID string) {
 	startTime := time.Now()
-	
+
 	s.logger.WithFields(map[string]interface{}{
 		"method":      r.Method,
 		"uri":         r.RequestURI,
@@ -1604,11 +1606,11 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request, jobID str
 		"endpoint":    "getLogs",
 		"job_id":      jobID,
 	}).Info("REST API logs request received")
-	
+
 	// Lock the job to ensure consistent read during potential updates
 	unlock := s.lockJob(jobID)
 	defer unlock()
-	
+
 	job, err := s.storage.GetJob(jobID)
 	if err != nil {
 		duration := time.Since(startTime)
@@ -1625,7 +1627,7 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request, jobID str
 		s.writeErrorResponse(w, "Failed to get job", http.StatusInternalServerError, "")
 		return
 	}
-	
+
 	if job == nil {
 		duration := time.Since(startTime)
 		s.logger.WithFields(map[string]interface{}{
@@ -1640,7 +1642,7 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request, jobID str
 		s.writeErrorResponse(w, "Job not found", http.StatusNotFound, "")
 		return
 	}
-	
+
 	logs, err := s.nomadClient.GetJobLogs(job)
 	if err != nil {
 		duration := time.Since(startTime)
@@ -1657,19 +1659,19 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request, jobID str
 		s.writeErrorResponse(w, "Failed to get job logs", http.StatusInternalServerError, "")
 		return
 	}
-	
+
 	response := types.GetLogsResponse{
 		JobID: job.ID,
 		Logs:  logs,
 	}
-	
+
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		s.logger.WithError(err).Error("Failed to encode logs response")
 		s.writeErrorResponse(w, "Failed to encode response", http.StatusInternalServerError, "")
 		return
 	}
-	
+
 	duration := time.Since(startTime)
 	s.logger.WithFields(map[string]interface{}{
 		"method":      r.Method,
@@ -1891,7 +1893,7 @@ func (s *Server) sendWebhook(job *types.Job, event types.WebhookEvent) {
 	if job.Config.WebhookURL == "" {
 		return
 	}
-	
+
 	// Check if we should send webhook for this event type
 	shouldSend := false
 	switch event {
@@ -1902,11 +1904,11 @@ func (s *Server) sendWebhook(job *types.Job, event types.WebhookEvent) {
 	default:
 		shouldSend = true // Send all other events by default
 	}
-	
+
 	if !shouldSend {
 		return
 	}
-	
+
 	// Create webhook payload
 	payload := types.WebhookPayload{
 		JobID:     job.ID,
@@ -1927,22 +1929,22 @@ func (s *Server) sendWebhook(job *types.Job, event types.WebhookEvent) {
 		payload.Iterations = job.AgentResult.Iterations
 		payload.FindingsCount = job.AgentResult.FindingsCount
 	}
-	
+
 	// Calculate duration using job start/end times
 	if job.StartedAt != nil && job.FinishedAt != nil {
 		payload.Duration = job.FinishedAt.Sub(*job.StartedAt)
 	} else if job.Metrics.JobStart != nil && job.Metrics.JobEnd != nil {
 		payload.Duration = job.Metrics.JobEnd.Sub(*job.Metrics.JobStart)
 	}
-	
+
 	if job.Status == types.StatusFailed && job.Error != "" {
 		payload.Error = job.Error
 	}
-	
+
 	// Include logs and metrics from the job struct
 	payload.Logs = &job.Logs
 	payload.Metrics = &job.Metrics
-	
+
 	// Send webhook asynchronously
 	go s.sendWebhookAsync(job.Config.WebhookURL, job.Config.WebhookSecret, job.Config.WebhookHeaders, &payload)
 }
@@ -1951,7 +1953,7 @@ func (s *Server) sendWebhook(job *types.Job, event types.WebhookEvent) {
 func (s *Server) sendWebhookAsync(webhookURL, secret string, headers map[string]string, payload *types.WebhookPayload) {
 	maxRetries := 3
 	retryDelay := time.Second
-	
+
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		if err := s.sendWebhookRequest(webhookURL, secret, headers, payload); err != nil {
 			s.logger.WithFields(logrus.Fields{
@@ -1960,7 +1962,7 @@ func (s *Server) sendWebhookAsync(webhookURL, secret string, headers map[string]
 				"attempt":     attempt,
 				"error":       err,
 			}).Warn("Webhook delivery failed")
-			
+
 			if attempt < maxRetries {
 				time.Sleep(retryDelay * time.Duration(attempt))
 			}
@@ -1973,7 +1975,7 @@ func (s *Server) sendWebhookAsync(webhookURL, secret string, headers map[string]
 			return
 		}
 	}
-	
+
 	s.logger.WithFields(logrus.Fields{
 		"job_id":      payload.JobID,
 		"webhook_url": webhookURL,
@@ -1987,47 +1989,47 @@ func (s *Server) sendWebhookRequest(webhookURL, secret string, headers map[strin
 	if err != nil {
 		return fmt.Errorf("failed to marshal webhook payload: %w", err)
 	}
-	
+
 	// Create HTTP request
 	req, err := http.NewRequest("POST", webhookURL, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("failed to create webhook request: %w", err)
 	}
-	
+
 	// Set default headers
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "nomad-build-service/1.0")
-	
+
 	// Add custom headers
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
-	
+
 	// Add HMAC signature if secret is provided
 	if secret != "" {
 		signature := s.generateWebhookSignature(jsonData, secret)
 		req.Header.Set("X-Webhook-Signature", signature)
 		payload.Signature = signature
 	}
-	
+
 	// Set timeout for webhook requests
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req = req.WithContext(ctx)
-	
+
 	// Send request
 	resp, err := s.webhookClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to send webhook request: %w", err)
 	}
 	defer resp.Body.Close()
-	
+
 	// Check response status
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("webhook returned status %d: %s", resp.StatusCode, string(body))
 	}
-	
+
 	return nil
 }
 
