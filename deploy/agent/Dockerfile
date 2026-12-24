@@ -5,11 +5,10 @@
 # context. Do not copy credentials into the image; the Nomad job injects tokens
 # through Vault templates at runtime.
 #
-#   mkdir -p /tmp/agent-image
-#   git clone git@github.com:geraldthewes/sourced-review.git /tmp/agent-image/sourced-review
-#   docker build -f deploy/agent/Dockerfile \
-#     -t registry.cluster:5000/jobforge-agent:latest \
-#     /tmp/agent-image
+#   REGISTRY_URL=registry.cluster:5000 make agent-push
+#
+# clones sourced-review, builds this image, scans it with Trivy and pushes it.
+# `make agent-build` only builds it.
 #
 # SOURCED_REVIEW_DIR is a path inside the build context, not a host path.
 # The default expects a directory named sourced-review in that context.
@@ -19,9 +18,6 @@
 # native binary, so only that binary is copied: Node and npm stay out of the
 # final image. Headless flags used by the runner are
 # `opencode run --standalone --auto` (see https://opencode.ai/docs/cli/commands).
-#
-# Keep this image clean: run Trivy on it before pushing, as `make docker-scan`
-# does for the service image.
 
 ARG OPENCODE_VERSION=2.6.7
 ARG TEA_VERSION=0.16.0
@@ -81,7 +77,7 @@ ENV UV_BREAK_SYSTEM_PACKAGES=1
 ARG SOURCED_REVIEW_DIR=sourced-review
 COPY ${SOURCED_REVIEW_DIR} /opt/sourced-review
 RUN --mount=from=ghcr.io/astral-sh/uv:0.14.0,source=/uv,target=/usr/local/bin/uv \
-    uv pip install --system -e /opt/sourced-review \
+    uv pip install --system --no-cache -e /opt/sourced-review \
     && test -f /opt/sourced-review/catalog/catalog.yaml
 
 RUN useradd --create-home --uid 1000 --shell /bin/bash agent \

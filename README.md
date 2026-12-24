@@ -61,7 +61,7 @@ JOBFORGE_RESULT {"branch":"...","pr_url":"...","verdict":"...","iterations":1,"f
 
 Jobforge stores that result. Status moves through `AGENT_RUNNING` and `REVIEWING`, then `SUCCEEDED` or `FAILED`. When `agent.follow_up_build.enabled` is true and the pushed branch contains the configured Dockerfile, jobforge submits its normal build/test job on that branch. It does not build a branch whose last review verdict is `Changes required`; the pull request is still opened.
 
-A sample spec is in [examples/agent-job.yaml](examples/agent-job.yaml). The container image is built from [deploy/agent/Dockerfile](deploy/agent/Dockerfile). Field-level documentation is in [docs/JobSpec.md](docs/JobSpec.md).
+A sample spec is in [examples/agent-job.yaml](examples/agent-job.yaml). The container image is built from [deploy/agent/Dockerfile](deploy/agent/Dockerfile): `REGISTRY_URL=registry.cluster:5000 make agent-push` rebuilds it, scans it with Trivy and pushes it (it clones sourced-review over SSH). Field-level documentation is in [docs/JobSpec.md](docs/JobSpec.md).
 
 The agent container is a trust boundary: the git token and model credential are in its environment. Give agent jobs a short-lived token scoped to push and open pull requests on that repository.
 

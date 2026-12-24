@@ -1,0 +1,7 @@
+vulnerabilities:
+  - id: CVE-2025-47273
+    purls:
+      - pkg:pypi/setuptools@70.3.0
+    statement: >-
+      False positive in the agent image. pip vendors only pkg_resources from
+      setuptools 70.3.0; the vulnerable setuptools.package_index is not there.

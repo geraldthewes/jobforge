@@ -33,7 +33,7 @@ GOARCH=$(shell go env GOARCH)
 DOCKER_REGISTRY?=${REGISTRY_URL}
 DOCKER_TAG=${DOCKER_REGISTRY}/${IMAGE_NAME}:${VERSION}
 
-.PHONY: help build clean test lint hooks docker-build docker-scan docker-push deploy-dev deploy-prod
+.PHONY: help build clean test lint hooks docker-build docker-scan docker-push agent-build agent-push deploy-dev deploy-prod
 
 # Default target
 help: ## Show this help message
@@ -160,7 +160,8 @@ TRIVY_IMAGE=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a41
 docker-scan: ## Scan the Docker image for HIGH/CRITICAL vulnerabilities that have a fix
 	@echo "Scanning Docker image: ${IMAGE_NAME}:${VERSION}"
 	@docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v $${HOME}/.cache/trivy:/root/.cache/trivy \
-		${TRIVY_IMAGE} image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed ${IMAGE_NAME}:${VERSION}
+		-v ${CURDIR}/.trivyignore.yaml:/.trivyignore.yaml:ro \
+		${TRIVY_IMAGE} image --ignorefile /.trivyignore.yaml --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed ${IMAGE_NAME}:${VERSION}
 
 docker-push: docker-build docker-scan version-tag ## Push Docker image to registry and create version tag
 	@echo "Pushing Docker image to registry..."
@@ -171,6 +172,19 @@ docker-push: docker-build docker-scan version-tag ## Push Docker image to regist
 	@docker push ${DOCKER_REGISTRY}/${IMAGE_NAME}:latest
 	@echo "Docker image also pushed as: ${DOCKER_REGISTRY}/${IMAGE_NAME}:latest"
 	@echo "Version v${VERSION} tagged locally"
+
+# The agent image needs a sourced-review checkout as its build context.
+# --no-cache so that every rebuild picks up current package updates.
+agent-build: ## Rebuild the agent image from a fresh sourced-review clone
+	@echo "Building agent image: jobforge-agent:latest"
+	@ctx=$$(mktemp -d) && trap 'rm -rf "$$ctx"' EXIT && \
+		git clone --depth 1 git@github.com:geraldthewes/sourced-review.git "$$ctx/sourced-review" && \
+		docker build --pull --no-cache -f deploy/agent/Dockerfile -t jobforge-agent:latest "$$ctx"
+
+agent-push: agent-build ## Rebuild, scan and push the agent image (requires REGISTRY_URL)
+	@$(MAKE) --no-print-directory docker-scan IMAGE_NAME=jobforge-agent VERSION=latest
+	@docker tag jobforge-agent:latest $${REGISTRY_URL:?set REGISTRY_URL}/jobforge-agent:latest
+	@docker push $${REGISTRY_URL}/jobforge-agent:latest
 
 docker-run: ## Run Docker container locally
 	@echo "Running Docker container..."
