@@ -204,17 +204,23 @@ fi
 } > ${ALLOC_DIR}/task.md
 
 echo "=== STEP review-setup ==="
-configure_args=(
-  configure
-  --provider "$SR_PROVIDER"
-  --model "$SR_MODEL"
-  --credential-env "$SR_CREDENTIAL_ENV"
-  --catalog-root "$SR_CATALOG"
-)
-if [ -n "${SR_BASE_URL:-}" ]; then
-  configure_args+=(--base-url "$SR_BASE_URL")
+if [ -n "${SR_PROVIDER:-}" ]; then
+  configure_args=(
+    configure
+    --provider "$SR_PROVIDER"
+    --model "$SR_MODEL"
+    --credential-env "$SR_CREDENTIAL_ENV"
+    --catalog-root "$SR_CATALOG"
+  )
+  if [ -n "${SR_BASE_URL:-}" ]; then
+    configure_args+=(--base-url "$SR_BASE_URL")
+  fi
+  run_timed sourced-review "${configure_args[@]}"
+else
+  echo "no review.connection in the job; using the image's sourced-review config"
+  jq --arg root "$SR_CATALOG" '.catalog_root = $root' \
+    "${HOME}/.config/sourced-review/config.json" > "$SOURCED_REVIEW_CONFIG"
 fi
-run_timed sourced-review "${configure_args[@]}"
 # Trust only enables the checks a repository's own catalog defines. Without it
 # the review still runs on the central catalog.
 if [ ! -f ${WORK_DIR}/repo/.sourced-review/catalog.yaml ]; then
@@ -303,6 +309,9 @@ while [ "$i" -le "$SR_MAX_ITERATIONS" ]; do
       break
       ;;
     "insufficient evidence"|insufficient_evidence)
+      echo "evidence gaps:"
+      jq -r '.gaps[]? | "  - " + .' "${WORK_DIR}/repo/.git/sourced-review/${review_id}/report.json" \
+        || echo "  could not read the review report"
       if [ "$SR_ON_INSUFFICIENT" = "warn" ]; then
         echo "insufficient evidence; continuing because on_insufficient_evidence=warn"
         RESULT_STATUS="insufficient_evidence"

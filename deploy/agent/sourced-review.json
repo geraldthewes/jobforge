@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "catalog_root": "/opt/sourced-review",
+  "default_connection": "primary",
+  "connections": {
+    "standard": {
+      "endpoint": "gpu004",
+      "model": "fast",
+      "context_tokens": 262144,
+      "model_settings": {
+        "presence_penalty": 1.5
+      }
+    },
+    "primary": {
+      "endpoint": "spark",
+      "model": "large",
+      "context_tokens": 1048576
+    }
+  },
+  "agent_connections": {
+    "practices": "primary",
+    "frontend": "primary",
+    "python_tests": "primary",
+    "practices:policy": "primary",
+    "validation": "standard",
+    "validation:confirmation": "primary"
+  },
+  "default_reasoning_effort": "medium",
+  "agent_reasoning_effort": {
+    "discovery": "low",
+    "validation:consolidation": "low",
+    "security": "high",
+    "adversarial": "high",
+    "validation": "high",
+    "correctness": "medium",
+    "performance": "medium",
+    "architecture": "medium",
+    "practices": "medium",
+    "practices:policy": "medium",
+    "database": "medium",
+    "frontend": "medium",
+    "python_tests": "medium",
+    "synthesis": "medium"
+  },
+  "compaction_reasoning_effort": "low",
+  "test_review_connection": "standard",
+  "test_file_patterns": [
+    "**/tests/**",
+    "**/test/**",
+    "**/__tests__/**",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/*.test.*",
+    "**/*.spec.*"
+  ],
+  "compaction_connection": "primary",
+  "concurrency": 8,
+  "check_mode": "local",
+  "reviewer_timeout": 3600,
+  "model_request_timeout": 1500.0,
+  "max_output_tokens": 24576,
+  "compaction_max_output_tokens": 16384,
+  "output_retries": 2,
+  "provider_retries": 2,
+  "provider_recovery_timeout": 1800.0,
+  "max_request_bytes": 131072,
+  "max_tool_output_bytes": 16384,
+  "compact_history": true,
+  "compaction_trigger_bytes": null,
+  "max_model_requests": 200,
+  "practices_batch_max_files": 8,
+  "practices_batch_max_bytes": 65536,
+  "practices_batch_max_coverage": 80,
+  "reviewer_batch_max_files": 8,
+  "reviewer_batch_max_bytes": 65536,
+  "reviewer_batch_max_coverage": 80,
+  "bedrock_prompt_cache": true,
+  "endpoints": {
+    "spark": {
+      "provider": "openai",
+      "base_url": "http://gx10-d8ce.cluster:8000/v1",
+      "concurrency": 6,
+      "slot_limited": true
+    },
+    "gpu004": {
+      "provider": "openai",
+      "base_url": "http://gpu004.cluster:8000/v1",
+      "concurrency": 2,
+      "slot_limited": true
+    }
+  }
+}

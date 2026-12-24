@@ -149,6 +149,27 @@ func TestValidateAgentJobRejects(t *testing.T) {
 	})
 }
 
+func TestValidateReviewConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		connection types.ReviewConnection
+		wantErr    bool
+	}{
+		{"omitted uses the image's config", types.ReviewConnection{}, false},
+		{"complete", types.ReviewConnection{Provider: "openai", Model: "m", CredentialEnv: "K"}, false},
+		{"partial", types.ReviewConnection{Model: "m"}, true},
+		{"missing credential", types.ReviewConnection{Provider: "openai", Model: "m"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validAgentConfig()
+			cfg.Review.Connection = tc.connection
+			if err := validateJobConfig(cfg); (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestValidateExampleAgentYAML(t *testing.T) {
 	cfg, err := config.LoadJobConfigFromYAML("../../examples/agent-job.yaml")
 	if err != nil {
@@ -157,7 +178,7 @@ func TestValidateExampleAgentYAML(t *testing.T) {
 	if err := validateJobConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Agent.Timeout.Std() != 60*time.Minute {
+	if cfg.Agent.Timeout.Std() != 120*time.Minute {
 		t.Fatalf("timeout %s", cfg.Agent.Timeout.Std())
 	}
 	if cfg.Output.Provider != "github" || cfg.Agent.FollowUpBuild == nil || !cfg.Agent.FollowUpBuild.Enabled {

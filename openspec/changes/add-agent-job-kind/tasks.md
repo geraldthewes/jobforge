@@ -5,3 +5,4 @@
 - [x] 1.4 Parse `JOBFORGE_RESULT`, enforce timeouts, and emit agent webhooks
 - [x] 1.5 Document the sample spec and the agent image
 - [x] 1.6 Cover spec generation, validation, result parsing, and timeouts with unit tests
+- [x] 1.7 Configure opencode and sourced-review for the local models in the agent image

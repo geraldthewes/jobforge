@@ -13,16 +13,14 @@ agent:
     Run the project's tests yourself. Do not use Docker.
   image: registry.cluster:5000/jobforge-agent:latest
   cli: opencode
-  model: anthropic/claude-sonnet-4-5
-  timeout: 60m
-  step_timeout: 20m
+  # large/large (the image default) or fast/fast. Both are local: no API key.
+  model: large/large
+  timeout: 120m
+  step_timeout: 40m
   vault_policies:
-    - nomad-agent
+    - nomad-build-service
   vault_secrets:
-    - path: secret/data/llm
-      fields:
-        api_key: ANTHROPIC_API_KEY
-    - path: secret/data/github
+    - path: secret/data/git/github
       fields:
         token: GH_TOKEN
   resource_limits:
@@ -42,13 +40,12 @@ agent:
         - go test ./...
 
 review:
-  connection:
-    provider: anthropic
-    model: claude-sonnet-4-5
-    credential_env: ANTHROPIC_API_KEY
+  # No connection: the image's sourced-review config uses the local models.
   check: local
   max_iterations: 2
-  on_insufficient_evidence: fail
+  # warn: still push and open the pull request, marked with the verdict. The
+  # local models sometimes leave a review inconclusive. fail discards the work.
+  on_insufficient_evidence: warn
   fix_on:
     dispositions:
       - confirmed

@@ -1382,13 +1382,16 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 		return fmt.Errorf("review configuration is required when kind is agent")
 	}
 	connection := config.Review.Connection
-	if connection.Provider == "" || connection.Model == "" || connection.CredentialEnv == "" {
-		return fmt.Errorf("review.connection provider, model, and credential_env are required")
-	}
-	switch connection.Provider {
-	case "anthropic", "openai", "bedrock":
-	default:
-		return fmt.Errorf("review.connection.provider must be anthropic, openai, or bedrock")
+	// Without a connection the runner uses the agent image's review config.
+	if connection != (types.ReviewConnection{}) {
+		if connection.Provider == "" || connection.Model == "" || connection.CredentialEnv == "" {
+			return fmt.Errorf("review.connection needs provider, model, and credential_env, or omit it to use the agent image's review config")
+		}
+		switch connection.Provider {
+		case "anthropic", "openai", "bedrock":
+		default:
+			return fmt.Errorf("review.connection.provider must be anthropic, openai, or bedrock")
+		}
 	}
 	switch config.Review.Check {
 	case "", "local", "prefer-ci":

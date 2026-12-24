@@ -8,7 +8,7 @@ The system MUST accept a job whose kind is `agent` and MUST keep a job with an e
 - **THEN** validation uses the build rules and requires `dockerfile_path`, `image_name`, and `registry_url`
 
 #### Scenario: Agent job
-- **WHEN** a job configuration sets `kind` to `agent` with a task, image, review connection, and `output.provider` of `github` or `gitea`
+- **WHEN** a job configuration sets `kind` to `agent` with a task, image, review configuration, and `output.provider` of `github` or `gitea`
 - **THEN** validation does not require `dockerfile_path`, `image_name`, or `registry_url`
 
 ### Requirement: Single-allocation agent pipeline
@@ -29,6 +29,14 @@ The system MUST run an agent job as one unprivileged Nomad batch allocation that
 #### Scenario: Repository without a review catalog
 - **WHEN** the checkout has no `.sourced-review/catalog.yaml`
 - **THEN** the runner skips the trust step and reviews with the central catalog
+
+#### Scenario: Review connection omitted
+- **WHEN** an agent job has no `review.connection`
+- **THEN** the runner reviews with the sourced-review configuration in the agent image
+
+#### Scenario: Insufficient evidence
+- **WHEN** the review verdict is `Insufficient evidence`
+- **THEN** the runner logs the evidence gaps, and pushes the branch only when `review.on_insufficient_evidence` is `warn`
 
 #### Scenario: Pull request content
 - **WHEN** the runner opens a pull request

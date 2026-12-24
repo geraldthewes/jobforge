@@ -87,5 +87,14 @@ RUN useradd --create-home --uid 1000 --shell /bin/bash agent \
 USER agent
 WORKDIR /work
 
+# opencode uses only the cluster's local models, large (default) and fast.
+# They need no API key. Without enabled_providers, opencode also offers models
+# hosted outside the cluster.
+COPY --chown=agent:agent opencode.json /home/agent/.config/opencode/opencode.json
+
+# Review settings tuned for the same two models. Used when a job has no
+# review.connection.
+COPY --chown=agent:agent sourced-review.json /home/agent/.config/sourced-review/config.json
+
 # Nomad's docker driver overrides the entrypoint with `bash /local/agent-runner.sh`.
 CMD ["bash"]

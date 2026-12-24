@@ -8,7 +8,7 @@ Jobforge is a build → test → publish state machine. Agent work needs a diffe
 ## Decisions
 - Decision: `kind` defaults to `build`. Agent jobs validate `agent`, `review`, and `output` instead of image fields.
 - Decision: the runner is an embedded shell script. Git host HTTP calls live in `internal/githost` and are mirrored by the script.
-- Decision: opencode is `opencode run --standalone --auto`. Provider keys are environment variables from Vault.
+- Decision: opencode is `opencode run --standalone --auto`. The agent image configures opencode and sourced-review for the local `large` and `fast` models only, so no provider key is needed and code does not leave the cluster. A job can still set `review.connection` with a key from Vault.
 - Decision: review verdicts come from the JSON document, not the process exit code.
 - Decision: Consul log values keep a head and a tail under 256KB.
 - Decision: the monitor kills agent jobs that pass `agent.timeout`.

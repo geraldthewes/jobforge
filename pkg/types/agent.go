@@ -68,7 +68,7 @@ type FollowUpBuildConfig struct {
 
 // ReviewConfig drives sourced-review inside the agent allocation.
 type ReviewConfig struct {
-	Connection             ReviewConnection `json:"connection" yaml:"connection"`
+	Connection             ReviewConnection `json:"connection,omitempty" yaml:"connection,omitempty"`
 	Base                   string           `json:"base,omitempty" yaml:"base,omitempty"`
 	Check                  string           `json:"check,omitempty" yaml:"check,omitempty"`
 	FixOn                  ReviewFixOn      `json:"fix_on,omitempty" yaml:"fix_on,omitempty"`
@@ -80,6 +80,7 @@ type ReviewConfig struct {
 }
 
 // ReviewConnection is the non-interactive sourced-review provider setup.
+// When it is empty, the runner uses the review config in the agent image.
 type ReviewConnection struct {
 	Provider      string `json:"provider" yaml:"provider"`
 	Model         string `json:"model" yaml:"model"`

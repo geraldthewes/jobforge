@@ -179,6 +179,7 @@ agent-build: ## Rebuild the agent image from a fresh sourced-review clone
 	@echo "Building agent image: jobforge-agent:latest"
 	@ctx=$$(mktemp -d) && trap 'rm -rf "$$ctx"' EXIT && \
 		git clone --depth 1 git@github.com:geraldthewes/sourced-review.git "$$ctx/sourced-review" && \
+		cp deploy/agent/opencode.json deploy/agent/sourced-review.json "$$ctx/" && \
 		docker build --pull --no-cache -f deploy/agent/Dockerfile -t jobforge-agent:latest "$$ctx"
 
 agent-push: agent-build ## Rebuild, scan and push the agent image (requires REGISTRY_URL)

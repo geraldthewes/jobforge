@@ -112,7 +112,7 @@ func TestRunnerEmitsResultOnTerm(t *testing.T) {
 // runPipeline runs the whole runner script against a local repository. Git is
 // real; opencode, sourced-review, and curl are stubs. It returns the runner
 // output, the pull request payload, and the files on the pushed branch.
-func runPipeline(t *testing.T, task, verdict string) (string, map[string]string, string) {
+func runPipeline(t *testing.T, task, verdict string, extraEnv ...string) (string, map[string]string, string) {
 	t.Helper()
 	for _, tool := range []string{"bash", "git", "jq", "python3", "timeout"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -130,10 +130,12 @@ func runPipeline(t *testing.T, task, verdict string) (string, map[string]string,
 		"opencode": `echo change >> "$REPO/change.txt"
 case "$*" in *fix-prompt*) echo "F1 is intentional" > "$REPO/.jobforge-fix-notes.md" ;; esac`,
 		"sourced-review": `case "$1" in
+configure) echo "configure args: $*" ;;
 catalog) echo "The active catalog is not in the repository" >&2; exit 1 ;;
 run)
+  [ ! -f "$SOURCED_REVIEW_CONFIG" ] || jq -r '"review config: \(.marker) \(.catalog_root)"' "$SOURCED_REVIEW_CONFIG" >&2
   mkdir -p "$REPO/.git/sourced-review/r1"
-  echo '{"state":{"synthesis":{"candidates":[{"disposition":"confirmed","severity":"high"}]}}}' > "$REPO/.git/sourced-review/r1/report.json"
+  echo '{"state":{"synthesis":{"candidates":[{"disposition":"confirmed","severity":"high"}]}},"gaps":["tests: CI was not checked"]}' > "$REPO/.git/sourced-review/r1/report.json"
   printf '{"id":"r1","verdict":"%s"}' "$VERDICT" ;;
 esac`,
 		"curl": `while [ $# -gt 0 ]; do
@@ -149,6 +151,12 @@ printf 201`,
 		if err := os.WriteFile(path("bin", name), []byte("#!/bin/bash\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.MkdirAll(path("home", ".config", "sourced-review"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path("home", ".config", "sourced-review", "config.json"), []byte(`{"marker":"large","catalog_root":"/elsewhere"}`), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	gitconfig := "[url \"" + path("origin.git") + "\"]\n\tinsteadOf = https://x-access-token:test-token@github.com/example/service.git\n"
 	if err := os.WriteFile(path("home", ".gitconfig"), []byte(gitconfig), 0o644); err != nil {
@@ -184,6 +192,7 @@ printf 201`,
 		"SR_PROVIDER=anthropic", "SR_MODEL=m", "SR_CREDENTIAL_ENV=K", "SR_CATALOG=/opt/sourced-review",
 		"STEP_TIMEOUT=20",
 	}
+	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("runner: %v\n%s", err, out)
@@ -224,5 +233,29 @@ func TestRunnerKeepsFixNotesOutOfCommits(t *testing.T) {
 	}
 	if !strings.Contains(payload["body"], "F1 is intentional") {
 		t.Errorf("pull request body is missing the fix notes:\n%s", payload["body"])
+	}
+}
+
+func TestRunnerReviewConfig(t *testing.T) {
+	out, _, _ := runPipeline(t, "Add a thing", "Ready")
+	if !strings.Contains(out, "configure args: configure --provider anthropic") {
+		t.Errorf("review.connection was not passed to sourced-review configure:\n%s", out)
+	}
+	out, _, _ = runPipeline(t, "Add a thing", "Ready", "SR_PROVIDER=")
+	if strings.Contains(out, "configure args:") {
+		t.Errorf("configure ran without a review.connection:\n%s", out)
+	}
+	if !strings.Contains(out, "review config: large /opt/sourced-review") {
+		t.Errorf("the image's review config was not used:\n%s", out)
+	}
+}
+
+func TestRunnerExplainsInsufficientEvidence(t *testing.T) {
+	out, payload, _ := runPipeline(t, "Add a thing", "Insufficient evidence", "SR_ON_INSUFFICIENT=warn")
+	if !strings.Contains(out, "  - tests: CI was not checked") {
+		t.Errorf("the log does not say why evidence was insufficient:\n%s", out)
+	}
+	if !strings.Contains(payload["body"], "Verdict: Insufficient evidence") {
+		t.Errorf("pull request body does not show the verdict:\n%s", payload["body"])
 	}
 }
