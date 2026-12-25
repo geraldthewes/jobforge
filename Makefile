@@ -174,7 +174,9 @@ docker-push: docker-build docker-scan version-tag ## Push Docker image to regist
 	@echo "Version v${VERSION} tagged locally"
 
 # The agent image needs a sourced-review checkout as its build context.
-# --no-cache so that every rebuild picks up current package updates.
+# Base images and packages are pinned in the Dockerfile; raise the pins there to
+# pick up updates. --no-cache still refreshes sourced-review's own Python
+# dependencies, which are not pinned here.
 agent-build: ## Rebuild the agent image from a fresh sourced-review clone
 	@echo "Building agent image: jobforge-agent:latest"
 	@ctx=$$(mktemp -d) && trap 'rm -rf "$$ctx"' EXIT && \

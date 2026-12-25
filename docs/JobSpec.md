@@ -510,6 +510,8 @@ Configure HTTP webhooks for build notifications:
 | `webhook_on_failure` | boolean | `true` | Send webhook on failure |
 | `webhook_headers` | map[string]string | - | Custom HTTP headers |
 
+Status and history responses show `[REDACTED]` instead of `webhook_secret` and the values of `webhook_headers`. The job record in Consul keeps the real values, because the service signs and sends webhooks from it. Fill them in again before you resubmit a config copied from a response.
+
 #### Webhook Payload Format
 
 When a webhook is triggered, the service sends an HTTP POST request with the following characteristics:
@@ -675,7 +677,7 @@ The runner decides the review outcome from the JSON `verdict`, not the process e
 
 Before opencode edits the tree, the runner executes `sourced-review catalog trust --repo /work/repo` on the clean checkout. A repository without `.sourced-review/catalog.yaml` skips that step and is reviewed with the central catalog only. The runner also sets `XDG_DATA_HOME=/alloc/sr`, and adds `knowledge/reviews/` to `.git/info/exclude`.
 
-The pull request title is `jobforge: ` followed by the first non-empty line of the task. `repo_url` must be an `http(s)` URL without credentials. `git_credentials_path` secrets may contain `username`, `password`, `token`, and `ssh_key`; absent fields are ignored, and a `token` wins over a `password`.
+The pull request title is `jobforge: ` followed by the first non-empty line of the task. `repo_url` must be an `http(s)` URL without credentials. `git_credentials_path` secrets may contain `username`, `password`, `token`, and `ssh_key`; absent fields are ignored, and a `token` wins over a `password`. Nomad passes them to the agent container as `GIT_USERNAME`, `GIT_PASSWORD`, `GIT_TOKEN`, and `GIT_SSH_KEY`; the rendered secret files are readable by root only.
 
 Agent jobs count toward the per-owner limit (`MAX_CONCURRENT_BUILDS_PER_OWNER`) while they are `AGENT_RUNNING` or `REVIEWING`.
 

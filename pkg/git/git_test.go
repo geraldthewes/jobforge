@@ -14,6 +14,10 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// Without the count, git ignores all GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n.
+	if err := os.Unsetenv("GIT_CONFIG_COUNT"); err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 
@@ -92,11 +96,7 @@ func TestNormalizeRepoURL(t *testing.T) {
 
 func TestIsGitRepository(t *testing.T) {
 	// Test with non-git directory
-	tmpDir, err := os.MkdirTemp("", "git-test-*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	if IsGitRepository(tmpDir) {
 		t.Errorf("IsGitRepository should return false for non-git directory")
@@ -115,11 +115,7 @@ func TestIsGitRepository(t *testing.T) {
 }
 
 func TestCheckUnpushedCommits_NotAGitRepo(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "git-test-*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	status, err := CheckUnpushedCommits(tmpDir, "main", "https://github.com/user/repo")
 	if err != nil {
@@ -135,11 +131,7 @@ func TestCheckUnpushedCommits_NotAGitRepo(t *testing.T) {
 }
 
 func TestCheckUnpushedCommits_NoRemote(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "git-test-*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	// Initialize git repo without remote
 	cmd := exec.Command("git", "init")
@@ -163,11 +155,7 @@ func TestCheckUnpushedCommits_NoRemote(t *testing.T) {
 }
 
 func TestCheckUnpushedCommits_DifferentRepo(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "git-test-*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	// Initialize git repo with different remote
 	cmd := exec.Command("git", "init")
@@ -196,11 +184,7 @@ func TestCheckUnpushedCommits_DifferentRepo(t *testing.T) {
 }
 
 func TestCheckUnpushedCommits_MatchingRepoSSHvsHTTPS(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "git-test-*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	// Initialize git repo with SSH remote
 	cmd := exec.Command("git", "init")
@@ -230,11 +214,7 @@ func TestCheckUnpushedCommits_MatchingRepoSSHvsHTTPS(t *testing.T) {
 }
 
 func TestGetRemoteURL(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "git-test-*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	// Initialize git repo
 	cmd := exec.Command("git", "init")
@@ -244,7 +224,7 @@ func TestGetRemoteURL(t *testing.T) {
 	}
 
 	// No remote initially
-	_, err = GetRemoteURL(tmpDir)
+	_, err := GetRemoteURL(tmpDir)
 	if err == nil {
 		t.Errorf("GetRemoteURL should return error when no remote exists")
 	}
@@ -267,11 +247,7 @@ func TestGetRemoteURL(t *testing.T) {
 }
 
 func TestGetCurrentBranch(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "git-test-*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	// Initialize git repo
 	cmd := exec.Command("git", "init", "-b", "main")

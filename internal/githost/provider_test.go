@@ -1,8 +1,13 @@
 package githost
 
 import (
+	"encoding/json"
+	"math/rand"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
+	"testing/quick"
 )
 
 func TestParseRepoURL(t *testing.T) {
@@ -28,6 +33,73 @@ func TestParseRepoURL(t *testing.T) {
 				t.Errorf("ParseRepoURL(%q) = %+v, want host %q owner %q name %q", tt.raw, repo, tt.host, tt.owner, tt.repo)
 			}
 		})
+	}
+}
+
+// generatedRepo is a random repository identity for testing/quick. Owners have
+// one to three segments, and segments include characters that URLs escape.
+type generatedRepo Repo
+
+func (generatedRepo) Generate(r *rand.Rand, _ int) reflect.Value {
+	segment := func() string {
+		alphabet := []rune("abcXYZ019-_. %+#?&é")
+		out := make([]rune, 1+r.Intn(12))
+		for i := range out {
+			out[i] = alphabet[r.Intn(len(alphabet))]
+		}
+		return string(out)
+	}
+	owner := make([]string, 1+r.Intn(3))
+	for i := range owner {
+		owner[i] = segment()
+	}
+	return reflect.ValueOf(generatedRepo{
+		Host:  []string{"github.com", "gitea.example.com"}[r.Intn(2)],
+		Owner: strings.Join(owner, "/"),
+		Name:  segment(),
+	})
+}
+
+func TestRepoURLRoundTrip(t *testing.T) {
+	property := func(g generatedRepo) bool {
+		want := Repo(g)
+		path := want.Owner + "/" + want.Name + ".git"
+		https := url.URL{Scheme: "https", Host: want.Host, Path: "/" + path}
+		for _, raw := range []string{https.String(), "git@" + want.Host + ":" + path} {
+			if got, err := ParseRepoURL(raw); err != nil || got != want {
+				t.Logf("ParseRepoURL(%q) = %+v, %v, want %+v", raw, got, err, want)
+				return false
+			}
+		}
+		for escaped, want := range map[string]string{want.EscapedOwner(): want.Owner, want.EscapedName(): want.Name} {
+			if got, err := url.PathUnescape(escaped); err != nil || got != want || strings.Contains(escaped, "/") {
+				t.Logf("PathUnescape(%q) = %q, %v, want %q from one path segment", escaped, got, err, want)
+				return false
+			}
+		}
+		return true
+	}
+	if err := quick.Check(property, nil); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestDecodePullRequestURLPrefersHTMLURL(t *testing.T) {
+	property := func(htmlURL, apiURL string) bool {
+		body, err := json.Marshal(map[string]string{"html_url": htmlURL, "url": apiURL})
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+		want := htmlURL
+		if want == "" {
+			want = apiURL
+		}
+		got, err := DecodePullRequestURL(body)
+		return got == want && (err != nil) == (want == "")
+	}
+	if err := quick.Check(property, nil); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -66,17 +138,17 @@ func TestCreatePullRequestGitHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Method != "POST" {
-		t.Fatalf("method %s", req.Method)
+	if want := "POST"; req.Method != want {
+		t.Errorf("CreatePullRequest(github, \"\") method = %q, want %q", req.Method, want)
 	}
-	if req.URL != "https://api.github.com/repos/example/service/pulls" {
-		t.Fatalf("url %s", req.URL)
+	if want := "https://api.github.com/repos/example/service/pulls"; req.URL != want {
+		t.Errorf("CreatePullRequest(github, \"\") url = %q, want %q", req.URL, want)
 	}
-	if req.Headers["Authorization"] != "Bearer gh-token" {
-		t.Fatalf("auth %s", req.Headers["Authorization"])
+	if got, want := req.Headers["Authorization"], "Bearer gh-token"; got != want {
+		t.Errorf("CreatePullRequest(github, \"\") Authorization = %q, want %q", got, want)
 	}
-	if req.Headers["Accept"] != "application/vnd.github+json" {
-		t.Fatalf("accept %s", req.Headers["Accept"])
+	if got, want := req.Headers["Accept"], "application/vnd.github+json"; got != want {
+		t.Errorf("CreatePullRequest(github, \"\") Accept = %q, want %q", got, want)
 	}
 	assertBodyField(t, req.Body, "head", "agent/jobforge-abc")
 	assertBodyField(t, req.Body, "base", "main")
@@ -89,7 +161,8 @@ func TestCreatePullRequestGitea(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := CreatePullRequest(ProviderGitea, "https://gitea.example.com/api/v1/", "tea-token", repo, PullRequest{
+	apiURL := "https://gitea.example.com/api/v1/"
+	req, err := CreatePullRequest(ProviderGitea, apiURL, "tea-token", repo, PullRequest{
 		Title: "jobforge: add health",
 		Body:  "body",
 		Head:  "agent/jobforge-abc",
@@ -98,19 +171,19 @@ func TestCreatePullRequestGitea(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.URL != "https://gitea.example.com/api/v1/repos/example/service/pulls" {
-		t.Fatalf("url %s", req.URL)
+	if want := "https://gitea.example.com/api/v1/repos/example/service/pulls"; req.URL != want {
+		t.Errorf("CreatePullRequest(gitea, %q) url = %q, want %q", apiURL, req.URL, want)
 	}
-	if req.Headers["Authorization"] != "token tea-token" {
-		t.Errorf("auth = %s, want %q", req.Headers["Authorization"], "token tea-token")
+	if got, want := req.Headers["Authorization"], "token tea-token"; got != want {
+		t.Errorf("CreatePullRequest(gitea, %q) Authorization = %q, want %q", apiURL, got, want)
+	}
+	if got, want := req.Headers["Accept"], "application/json"; got != want {
+		t.Errorf("CreatePullRequest(gitea, %q) Accept = %q, want %q", apiURL, got, want)
 	}
 	assertBodyField(t, req.Body, "head", "agent/jobforge-abc")
 	assertBodyField(t, req.Body, "base", "main")
 	assertBodyField(t, req.Body, "title", "jobforge: add health")
 	assertBodyField(t, req.Body, "body", "body")
-	if _, err := CreatePullRequest(ProviderGitea, "", "tea-token", repo, PullRequest{Title: "t", Head: "h", Base: "b"}); err == nil {
-		t.Fatal("expected gitea api_url to be required")
-	}
 }
 
 func TestAuthenticatedCloneURL(t *testing.T) {
@@ -118,26 +191,30 @@ func TestAuthenticatedCloneURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(github, "x-access-token:") || !strings.Contains(github, "sekret@github.com") {
-		t.Fatalf("github url %s", github)
+	if want := "https://x-access-token:sekret@github.com/example/service.git"; github != want {
+		t.Errorf("AuthenticatedCloneURL(github) = %q, want %q", github, want)
 	}
 	gitea, err := AuthenticatedCloneURL(ProviderGitea, "https://gitea.example.com/example/service.git", "sekret")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(gitea, "oauth2:") || !strings.Contains(gitea, "sekret@gitea.example.com") {
-		t.Fatalf("gitea url %s", gitea)
+	if want := "https://oauth2:sekret@gitea.example.com/example/service.git"; gitea != want {
+		t.Errorf("AuthenticatedCloneURL(gitea) = %q, want %q", gitea, want)
 	}
 }
 
 func TestDecodePullRequestURL(t *testing.T) {
 	url, err := DecodePullRequestURL([]byte(`{"html_url":"https://github.com/example/service/pull/7"}`))
 	if err != nil || url != "https://github.com/example/service/pull/7" {
-		t.Fatalf("url %q err %v", url, err)
+		t.Errorf("DecodePullRequestURL(html_url only) = %q err %v, want %q", url, err, "https://github.com/example/service/pull/7")
+	}
+	both, err := DecodePullRequestURL([]byte(`{"url":"https://api.github.com/repos/example/service/pulls/7","html_url":"https://github.com/example/service/pull/7"}`))
+	if err != nil || both != "https://github.com/example/service/pull/7" {
+		t.Errorf("DecodePullRequestURL(url and html_url) = %q err %v, want the html_url", both, err)
 	}
 	urlOnly, err := DecodePullRequestURL([]byte(`{"url":"https://gitea.example.com/example/service/pulls/3"}`))
 	if err != nil || urlOnly != "https://gitea.example.com/example/service/pulls/3" {
-		t.Errorf("url-only = %q err %v, want the url field", urlOnly, err)
+		t.Errorf("DecodePullRequestURL(url only) = %q err %v, want %q", urlOnly, err, "https://gitea.example.com/example/service/pulls/3")
 	}
 	if _, err := DecodePullRequestURL([]byte(`{"id":1}`)); err == nil {
 		t.Error("DecodePullRequestURL with neither url field returned nil error")
@@ -162,19 +239,32 @@ func TestCreatePullRequestRejects(t *testing.T) {
 	if _, err := CreatePullRequest("gitlab", "", "tok", repo, pr); err == nil {
 		t.Error("unknown provider was accepted")
 	}
-	req, err := CreatePullRequest(ProviderGitHub, "https://example.ghe.com/api/v3", "tok", repo, pr)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := CreatePullRequest(ProviderGitea, "", "tok", repo, pr); err == nil {
+		t.Error("gitea without an api_url was accepted")
 	}
-	if req.URL != "https://example.ghe.com/api/v3/repos/example/service/pulls" {
-		t.Errorf("url = %s, want GitHub enterprise root", req.URL)
-	}
-	req, err = CreatePullRequest(ProviderGitea, "https://gitea.example.com/api/v1", "tok", repo, pr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if req.URL != "https://gitea.example.com/api/v1/repos/example/service/pulls" {
-		t.Errorf("url = %s, want /api/v1 suffix trimmed once", req.URL)
+}
+
+func TestCreatePullRequestAPIRoot(t *testing.T) {
+	repo := Repo{Host: "git.example.com", Owner: "example", Name: "service"}
+	pr := PullRequest{Title: "t", Head: "h", Base: "b"}
+	for _, tt := range []struct {
+		name     string
+		provider Provider
+		apiURL   string
+		want     string
+	}{
+		{"github_enterprise", ProviderGitHub, "https://example.ghe.com/api/v3", "https://example.ghe.com/api/v3/repos/example/service/pulls"},
+		{"gitea_api_suffix", ProviderGitea, "https://gitea.example.com/api/v1", "https://gitea.example.com/api/v1/repos/example/service/pulls"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := CreatePullRequest(tt.provider, tt.apiURL, "tok", repo, pr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if req.URL != tt.want {
+				t.Errorf("CreatePullRequest(%s, %q) url = %q, want %q", tt.provider, tt.apiURL, req.URL, tt.want)
+			}
+		})
 	}
 }
 

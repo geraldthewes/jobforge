@@ -120,13 +120,7 @@ fi
 echo "JOBFORGE_PHASE AGENT_RUNNING"
 echo "agent job ${JOB_ID} provider=${OUTPUT_PROVIDER} base=${BASE_BRANCH}"
 
-if [ -f /secrets/git-creds ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . /secrets/git-creds
-  set +a
-fi
-
+# Nomad sets the GIT_* variables from git_credentials_path.
 TOKEN="${!TOKEN_ENV:-}"
 if [ -z "$TOKEN" ]; then
   TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-${GITEA_TOKEN:-${GIT_TOKEN:-${GIT_PASSWORD:-}}}}}"
@@ -426,6 +420,10 @@ if [ "$OPEN_PR" = "true" ]; then
       accept_header="Accept: application/vnd.github+json"
       ;;
     gitea)
+      if [ -z "${API_URL:-}" ]; then
+        echo "gitea api_url is required"
+        exit 1
+      fi
       api_base="${API_URL%/}"
       api_base="${api_base%/api/v1}"
       pr_url="${api_base}/api/v1/repos/${REPO_OWNER}/${REPO_NAME}/pulls"

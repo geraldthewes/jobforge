@@ -66,7 +66,7 @@ func (d *FlexibleDuration) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // MarshalYAML writes a Go duration string.
-func (d FlexibleDuration) MarshalYAML() (interface{}, error) {
+func (d FlexibleDuration) MarshalYAML() (any, error) {
 	return time.Duration(d).String(), nil
 }
 

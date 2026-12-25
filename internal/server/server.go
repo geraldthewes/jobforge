@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -74,7 +75,7 @@ func extractPythonTestOutput(logs []string) []string {
 	var pythonOutput []string
 	inPythonSection := false
 	for _, line := range logs {
-		if strings.HasPrefix(line, "=== Python Test Output") {
+		if strings.HasPrefix(line, nomad.PythonTestOutputMarker) {
 			inPythonSection = true
 		}
 		if inPythonSection {
@@ -198,15 +199,16 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log full request details at debug level
-	if s.logger.Level >= logrus.DebugLevel {
-		reqJSON, _ := json.MarshalIndent(req, "", "  ")
-		s.logger.WithFields(map[string]interface{}{
-			"endpoint":    "submitJob",
-			"remote_addr": r.RemoteAddr,
-			"request":     string(reqJSON),
-		}).Debug("Submit job request details")
-	}
+	// Log only these fields: the request can carry webhook_secret, webhook
+	// headers and a repo_url with credentials.
+	s.logger.WithFields(map[string]interface{}{
+		"endpoint":    "submitJob",
+		"remote_addr": r.RemoteAddr,
+		"kind":        req.JobConfig.Kind,
+		"owner":       req.JobConfig.Owner,
+		"git_ref":     req.JobConfig.GitRef,
+		"image_name":  req.JobConfig.ImageName,
+	}).Debug("Submit job request details")
 
 	// Validate required fields
 	if err := validateJobConfig(&req.JobConfig); err != nil {
@@ -344,7 +346,7 @@ func (s *Server) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 	response := types.GetStatusResponse{
 		JobID:         job.ID,
 		Status:        job.Status,
-		Config:        &job.Config, // Include config for debugging
+		Config:        maskedConfig(job.Config), // Include config for debugging
 		Metrics:       job.Metrics,
 		Error:         job.Error,
 		Allocations:   allocations,
@@ -628,7 +630,7 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := types.GetHistoryResponse{
-		Jobs:  jobs,
+		Jobs:  maskedHistory(jobs),
 		Total: total,
 	}
 
@@ -811,6 +813,7 @@ func (s *Server) refreshLockedJob(job *types.Job) (*types.Job, error) {
 	}
 	oldStatus := job.Status
 	oldPhase := job.CurrentPhase
+	before := *job
 
 	updatedJob, err := s.nomadClient.UpdateJobStatus(job)
 	if err != nil {
@@ -819,8 +822,13 @@ func (s *Server) refreshLockedJob(job *types.Job) (*types.Job, error) {
 	if updatedJob.Status == types.StatusSucceeded && updatedJob.FollowUpJobID == "" {
 		s.maybeSubmitFollowUpBuild(updatedJob)
 	}
-	if err := s.storage.UpdateJob(updatedJob); err != nil {
-		s.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to update job in storage")
+	// Most refreshes of a running job find nothing new. Skip those writes, since
+	// the record includes the logs.
+	before.UpdatedAt = updatedJob.UpdatedAt
+	if !reflect.DeepEqual(before, *updatedJob) {
+		if err := s.storage.UpdateJob(updatedJob); err != nil {
+			s.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to update job in storage")
+		}
 	}
 	if updatedJob.Status != oldStatus || updatedJob.CurrentPhase != oldPhase {
 		s.logger.WithFields(logrus.Fields{
@@ -835,11 +843,23 @@ func (s *Server) refreshLockedJob(job *types.Job) (*types.Job, error) {
 	return updatedJob, nil
 }
 
+// rebuildActiveJobIndex reports whether the index of unfinished jobs, which the
+// monitor and the owner limit read, now matches the stored jobs.
+func (s *Server) rebuildActiveJobIndex() bool {
+	if err := s.storage.RebuildActiveJobIndex(); err != nil {
+		s.logger.WithError(err).Warn("Failed to rebuild the active job index")
+		return false
+	}
+	return true
+}
+
 func (s *Server) backgroundJobMonitor(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second) // Check job status every 5 seconds
+	ticker := time.NewTicker(monitorInterval)
 	defer ticker.Stop()
 
 	s.logger.Info("Starting background job monitoring")
+
+	indexReady := s.rebuildActiveJobIndex()
 
 	for {
 		select {
@@ -847,9 +867,13 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 			s.logger.Info("Stopping background job monitoring")
 			return
 		case <-ticker.C:
-			jobIDs, err := s.storage.ListJobs()
+			tickStart := time.Now()
+			if !indexReady {
+				indexReady = s.rebuildActiveJobIndex()
+			}
+			jobIDs, err := s.storage.ListActiveJobs()
 			if err != nil {
-				s.logger.WithError(err).Warn("Failed to list jobs during monitoring")
+				s.logger.WithError(err).Warn("Failed to list active jobs during monitoring")
 				continue
 			}
 
@@ -926,9 +950,7 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 				}
 			}
 
-			if activeJobs > 0 {
-				s.logger.WithField("active_jobs", activeJobs).Debug("Monitoring active jobs")
-			}
+			s.logMonitorTick(time.Since(tickStart), activeJobs)
 		}
 	}
 }
@@ -960,6 +982,8 @@ func (s *Server) backgroundCleanup(ctx context.Context) {
 				s.logger.WithError(err).Warn("Failed to cleanup zombie jobs")
 			}
 		case <-staleLockTicker.C:
+			s.rebuildActiveJobIndex()
+
 			// Cleanup stale locks (orphaned locks with no session or completed jobs)
 			cleanedKeys, err := s.storage.CleanupStaleLocks()
 			if err != nil {
@@ -1568,7 +1592,7 @@ func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request, jobID s
 	response := types.GetStatusResponse{
 		JobID:         updatedJob.ID,
 		Status:        updatedJob.Status,
-		Config:        &updatedJob.Config, // Include config for debugging
+		Config:        maskedConfig(updatedJob.Config), // Include config for debugging
 		Metrics:       updatedJob.Metrics,
 		Error:         updatedJob.Error,
 		Allocations:   allocations,
@@ -1814,11 +1838,11 @@ func (s *Server) handleReportTestResult(w http.ResponseWriter, r *http.Request, 
 
 	// Append CLI-reported output to logs
 	if req.Stdout != "" {
-		job.Logs.Test = append(job.Logs.Test, "=== Python Test Output (stdout) ===")
+		job.Logs.Test = append(job.Logs.Test, nomad.PythonTestOutputMarker+" (stdout) ===")
 		job.Logs.Test = append(job.Logs.Test, strings.Split(req.Stdout, "\n")...)
 	}
 	if req.Stderr != "" {
-		job.Logs.Test = append(job.Logs.Test, "=== Python Test Output (stderr) ===")
+		job.Logs.Test = append(job.Logs.Test, nomad.PythonTestOutputMarker+" (stderr) ===")
 		job.Logs.Test = append(job.Logs.Test, strings.Split(req.Stderr, "\n")...)
 	}
 
@@ -2345,4 +2369,50 @@ func (s *Server) handleListActiveJobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeJSONResponse(w, response)
+}
+
+// monitorInterval is how often the monitor checks the status of active jobs.
+const monitorInterval = 5 * time.Second
+
+// logMonitorTick records how long one pass over the active jobs took. A pass that
+// takes the whole interval delays the next one, so it is logged as a warning.
+func (s *Server) logMonitorTick(duration time.Duration, activeJobs int) {
+	entry := s.logger.WithFields(logrus.Fields{
+		"active_jobs": activeJobs,
+		"duration_ms": duration.Milliseconds(),
+	})
+	if duration >= monitorInterval {
+		entry.Warn("Monitoring active jobs took the whole check interval or longer")
+	} else if activeJobs > 0 {
+		entry.Debug("Monitored active jobs")
+	}
+}
+
+// maskedValue replaces webhook credentials in API responses.
+const maskedValue = "[REDACTED]"
+
+// maskedConfig returns a copy of the config for an API response. It hides the
+// webhook secret and header values; header names stay visible. The headers get
+// a new map, because the job that is stored and signed with shares the old one.
+func maskedConfig(config types.JobConfig) *types.JobConfig {
+	if config.WebhookSecret != "" {
+		config.WebhookSecret = maskedValue
+	}
+	if config.WebhookHeaders != nil {
+		headers := make(map[string]string, len(config.WebhookHeaders))
+		for name := range config.WebhookHeaders {
+			headers[name] = maskedValue
+		}
+		config.WebhookHeaders = headers
+	}
+	return &config
+}
+
+func maskedHistory(jobs []types.JobHistory) []types.JobHistory {
+	masked := make([]types.JobHistory, len(jobs))
+	for i, job := range jobs {
+		job.Config = *maskedConfig(job.Config)
+		masked[i] = job
+	}
+	return masked
 }

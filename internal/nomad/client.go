@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,6 +28,11 @@ type Client struct {
 		ReleaseLock(lockKey, sessionID string) error
 		GenerateImageLockKey(registryURL, imageName, branch string) string
 	}
+
+	// Full log heads of running agent jobs, by Nomad job ID and then by stream.
+	// A full head cannot change, so status updates read it only once.
+	agentLogHeads   map[string]map[string]string
+	agentLogHeadsMu sync.Mutex
 }
 
 // NewClient creates a new Nomad client
@@ -41,14 +47,14 @@ func NewClient(cfg *config.Config, storage interface {
 	nomadConfig.SecretID = cfg.Nomad.Token
 	nomadConfig.Region = cfg.Nomad.Region
 	nomadConfig.Namespace = cfg.Nomad.Namespace
-	
+
 	client, err := nomadapi.NewClient(nomadConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Nomad client: %w", err)
 	}
-	
+
 	logger := logrus.New()
-	
+
 	// Set log level from configuration
 	level, err := logrus.ParseLevel(cfg.Logging.Level)
 	if err != nil {
@@ -56,7 +62,7 @@ func NewClient(cfg *config.Config, storage interface {
 		level = logrus.InfoLevel
 	}
 	logger.SetLevel(level)
-	
+
 	return &Client{
 		client:  client,
 		config:  cfg,
@@ -90,22 +96,22 @@ func (nc *Client) CreateJob(jobConfig *types.JobConfig) (*types.Job, error) {
 	sessionID, err := nc.storage.AcquireLockWithMetadata(lockKey, 30*time.Minute, lockMetadata)
 	if err != nil {
 		nc.logger.WithFields(logrus.Fields{
-			"lock_key":      lockKey,
-			"job_id":        jobID,
-			"registry_url":  jobConfig.RegistryURL,
-			"image_name":    jobConfig.ImageName,
-			"git_ref":       jobConfig.GitRef,
+			"lock_key":     lockKey,
+			"job_id":       jobID,
+			"registry_url": jobConfig.RegistryURL,
+			"image_name":   jobConfig.ImageName,
+			"git_ref":      jobConfig.GitRef,
 		}).Warn("Failed to acquire build lock - another build may be in progress")
 		return nil, fmt.Errorf("cannot start build: %w", err)
 	}
 
 	nc.logger.WithFields(logrus.Fields{
-		"lock_key":      lockKey,
-		"session_id":    sessionID,
-		"job_id":        jobID,
-		"registry_url":  jobConfig.RegistryURL,
-		"image_name":    jobConfig.ImageName,
-		"git_ref":       jobConfig.GitRef,
+		"lock_key":     lockKey,
+		"session_id":   sessionID,
+		"job_id":       jobID,
+		"registry_url": jobConfig.RegistryURL,
+		"image_name":   jobConfig.ImageName,
+		"git_ref":      jobConfig.GitRef,
 	}).Info("Build lock acquired successfully with metadata")
 	now := time.Now()
 
@@ -120,7 +126,7 @@ func (nc *Client) CreateJob(jobConfig *types.JobConfig) (*types.Job, error) {
 		// Tags provided, prepend job-id for traceability
 		jobConfig.ImageTags = append([]string{jobID}, jobConfig.ImageTags...)
 		nc.logger.WithFields(logrus.Fields{
-			"job_id": jobID,
+			"job_id":      jobID,
 			"custom_tags": jobConfig.ImageTags[1:],
 		}).Info("Prepending job-id to custom image tags for traceability")
 	}
@@ -132,14 +138,14 @@ func (nc *Client) CreateJob(jobConfig *types.JobConfig) (*types.Job, error) {
 		CreatedAt: now,
 		UpdatedAt: now,
 		Logs:      types.JobLogs{},
-		Metrics:   types.JobMetrics{
+		Metrics: types.JobMetrics{
 			JobStart: &now,
 		},
 		// Store lock information for cleanup
 		LockKey:       lockKey,
 		LockSessionID: sessionID,
 	}
-	
+
 	// Create and submit the build job to Nomad
 	buildJobSpec, err := nc.createBuildJobSpec(job)
 	if err != nil {
@@ -149,10 +155,10 @@ func (nc *Client) CreateJob(jobConfig *types.JobConfig) (*types.Job, error) {
 		}
 		return nil, fmt.Errorf("failed to create build job spec: %w", err)
 	}
-	
+
 	// Log the job specification for debugging
 	nc.logJobSpec(buildJobSpec, "build")
-	
+
 	// Use proper WriteOptions and RegisterOpts to match CLI behavior
 	registerOpts := &nomadapi.RegisterOptions{
 		PolicyOverride: false,
@@ -162,7 +168,7 @@ func (nc *Client) CreateJob(jobConfig *types.JobConfig) (*types.Job, error) {
 		Region:    nc.config.Nomad.Region,
 		Namespace: nc.config.Nomad.Namespace,
 	}
-	
+
 	evalID, _, err := nc.client.Jobs().RegisterOpts(buildJobSpec, registerOpts, writeOpts)
 	if err != nil {
 		// Release lock if job registration fails
@@ -180,18 +186,18 @@ func (nc *Client) CreateJob(jobConfig *types.JobConfig) (*types.Job, error) {
 		}
 		return nil, fmt.Errorf("failed to submit build job to Nomad: %w", err)
 	}
-	
+
 	job.BuildJobID = *buildJobSpec.ID
 	job.Status = types.StatusBuilding
 	job.StartedAt = &now
 	job.Metrics.BuildStart = &now
-	
+
 	nc.logger.WithFields(logrus.Fields{
-		"job_id":      jobID,
-		"nomad_job":   *buildJobSpec.ID,
-		"eval_id":     evalID,
+		"job_id":    jobID,
+		"nomad_job": *buildJobSpec.ID,
+		"eval_id":   evalID,
 	}).Info("Build job submitted to Nomad")
-	
+
 	return job, nil
 }
 
@@ -206,14 +212,14 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 
 	// Check if this is an external (python) test job
 	isExternalTest := job.Config.Test != nil && job.Config.Test.PythonFile != ""
-	
+
 	// Check build job status
 	if job.BuildJobID != "" {
 		buildStatus, err := nc.getJobStatus(job.BuildJobID)
 		if err != nil {
 			return job, fmt.Errorf("failed to get build job status: %w", err)
 		}
-		
+
 		switch buildStatus {
 		case "running":
 			job.Status = types.StatusBuilding
@@ -223,7 +229,7 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 			if err := nc.capturePhaseLogs(job, "build"); err != nil {
 				nc.logger.WithError(err).Warn("Failed to capture build logs")
 			}
-			
+
 			// Mark build phase as complete (only set end time if not already set)
 			now := time.Now()
 			if job.Metrics.BuildEnd == nil {
@@ -232,7 +238,7 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 					job.Metrics.BuildDuration = now.Sub(*job.Metrics.BuildStart)
 				}
 			}
-			
+
 			if skipTests {
 				// No tests configured - build pushed directly to final tags, mark as succeeded
 				nc.logger.WithField("job_id", job.ID).Info("Build completed with no tests configured, marking job as succeeded")
@@ -255,7 +261,7 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 					// This helps prevent "file exists" errors when test jobs try to pull the same image
 					nc.logger.WithField("job_id", job.ID).Info("Build completed, waiting 3 seconds before starting tests to avoid Docker layer conflicts")
 					time.Sleep(3 * time.Second)
-					
+
 					if err := nc.startTestPhase(job); err != nil {
 						job.Status = types.StatusFailed
 						job.CurrentPhase = "build"
@@ -306,20 +312,20 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 			}
 		}
 	}
-	
+
 	// Check test job status (now supporting multiple test jobs)
 	if len(job.TestJobIDs) > 0 {
 		allComplete := true
 		anyRunning := false
 		anyFailed := false
 		var failedJobID string
-		
+
 		for _, testJobID := range job.TestJobIDs {
 			testStatus, err := nc.getJobStatus(testJobID)
 			if err != nil {
 				return job, fmt.Errorf("failed to get test job status for %s: %w", testJobID, err)
 			}
-			
+
 			switch testStatus {
 			case "running":
 				anyRunning = true
@@ -335,7 +341,7 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 				allComplete = false
 			}
 		}
-		
+
 		// Update job status based on test job states
 		if anyRunning {
 			job.Status = types.StatusTesting
@@ -376,7 +382,7 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 			if err := nc.capturePhaseLogs(job, "test"); err != nil {
 				nc.logger.WithError(err).Warn("Failed to capture test logs")
 			}
-			
+
 			// Mark test phase as complete (only set end time if not already set)
 			now := time.Now()
 			if job.Metrics.TestEnd == nil {
@@ -385,7 +391,7 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 					job.Metrics.TestDuration = now.Sub(*job.Metrics.TestStart)
 				}
 			}
-			
+
 			// Start publish phase
 			if job.Status == types.StatusTesting {
 				if err := nc.startPublishPhase(job); err != nil {
@@ -472,7 +478,7 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 		if err != nil {
 			return job, fmt.Errorf("failed to get publish job status: %w", err)
 		}
-		
+
 		switch publishStatus {
 		case "running":
 			job.Status = types.StatusPublishing
@@ -488,8 +494,8 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 				job.Metrics.PublishedImages = parsePublishedImagesFromLogs(job.Logs.Publish)
 				if len(job.Metrics.PublishedImages) > 0 {
 					nc.logger.WithFields(logrus.Fields{
-						"job_id":       job.ID,
-						"image_count":  len(job.Metrics.PublishedImages),
+						"job_id":      job.ID,
+						"image_count": len(job.Metrics.PublishedImages),
 					}).Info("Parsed published image metadata from logs")
 				}
 			}
@@ -557,7 +563,7 @@ func (nc *Client) UpdateJobStatus(job *types.Job) (*types.Job, error) {
 			}
 		}
 	}
-	
+
 	job.UpdatedAt = time.Now()
 	return job, nil
 }
@@ -590,7 +596,7 @@ func (nc *Client) GetJobLogs(job *types.Job) (types.JobLogs, error) {
 		Test:    []string{},
 		Publish: []string{},
 	}
-	
+
 	// Get build logs
 	if job.BuildJobID != "" {
 		buildLogs, err := nc.getJobLogs(job.BuildJobID)
@@ -600,7 +606,7 @@ func (nc *Client) GetJobLogs(job *types.Job) (types.JobLogs, error) {
 			logs.Build = buildLogs
 		}
 	}
-	
+
 	// Get test logs from all test jobs
 
 	if len(job.TestJobIDs) > 0 {
@@ -622,8 +628,8 @@ func (nc *Client) GetJobLogs(job *types.Job) (types.JobLogs, error) {
 	} else if job.TestJobNomadID != "" {
 		// External test job (uses singular TestJobNomadID)
 		nc.logger.WithFields(logrus.Fields{
-			"job_id":             job.ID,
-			"test_job_nomad_id":  job.TestJobNomadID,
+			"job_id":            job.ID,
+			"test_job_nomad_id": job.TestJobNomadID,
 		}).Debug("GetJobLogs: Using TestJobNomadID for external test")
 
 		testLogs, err := nc.getJobLogs(job.TestJobNomadID)
@@ -664,7 +670,7 @@ func (nc *Client) GetJobLogs(job *types.Job) (types.JobLogs, error) {
 			nc.logger.WithField("job_id", job.ID).Debug("GetJobLogs: No test jobs found via discovery")
 		}
 	}
-	
+
 	// Get publish logs
 	if job.PublishJobID != "" {
 		publishLogs, err := nc.getJobLogs(job.PublishJobID)
@@ -676,32 +682,32 @@ func (nc *Client) GetJobLogs(job *types.Job) (types.JobLogs, error) {
 	}
 
 	if job.AgentJobID != "" {
-		agentLogs, err := nc.getWindowedJobLogs(job.AgentJobID, "agent")
+		agentLogs, err := nc.getWindowedJobLogs(job.AgentJobID, "agent", nil)
 		if err != nil {
 			nc.logger.WithError(err).Warn("Failed to get agent logs")
 		} else {
 			logs.Agent = truncateLogLines(agentLogs, maxStoredLogBytes)
 		}
 	}
-	
+
 	return logs, nil
 }
 
 // KillJob terminates a running job
 func (nc *Client) KillJob(job *types.Job) error {
 	var errors []string
-	
+
 	nc.logger.WithField("job_id", job.ID).Info("Starting graceful job termination")
-	
+
 	// First, try to gracefully stop jobs by setting them to stop (allows completion)
 	// This is safer than hard deregistration during build operations
-	
+
 	// Handle build job
 	if job.BuildJobID != "" {
 		buildStatus, err := nc.getJobStatus(job.BuildJobID)
 		if err == nil && buildStatus == "running" {
 			nc.logger.WithField("build_job_id", job.BuildJobID).Info("Gracefully stopping build job")
-			
+
 			// Try graceful stop first (allows current operations to complete)
 			if _, _, err := nc.client.Jobs().Deregister(job.BuildJobID, false, nil); err != nil {
 				nc.logger.WithError(err).Warn("Graceful stop failed, forcing termination")
@@ -715,7 +721,7 @@ func (nc *Client) KillJob(job *types.Job) error {
 			}
 		}
 	}
-	
+
 	// Handle test jobs
 	for _, testJobID := range job.TestJobIDs {
 		testStatus, err := nc.getJobStatus(testJobID)
@@ -761,7 +767,8 @@ func (nc *Client) KillJob(job *types.Job) error {
 				time.Sleep(2 * time.Second)
 			}
 		}
-		if err := nc.captureAgentLogs(job); err != nil {
+		nc.forgetAgentLogHeads(job.AgentJobID)
+		if err := nc.captureAgentLogs(job, nil); err != nil {
 			nc.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to capture agent logs after kill")
 		}
 		nc.storeAgentResult(job)
@@ -772,7 +779,7 @@ func (nc *Client) KillJob(job *types.Job) error {
 		publishStatus, err := nc.getJobStatus(job.PublishJobID)
 		if err == nil && publishStatus == "running" {
 			nc.logger.WithField("publish_job_id", job.PublishJobID).Info("Gracefully stopping publish job")
-			
+
 			if _, _, err := nc.client.Jobs().Deregister(job.PublishJobID, false, nil); err != nil {
 				nc.logger.WithError(err).Warn("Graceful stop failed, forcing termination")
 				if _, _, err := nc.client.Jobs().Deregister(job.PublishJobID, true, nil); err != nil {
@@ -781,7 +788,7 @@ func (nc *Client) KillJob(job *types.Job) error {
 			}
 		}
 	}
-	
+
 	// Release the build lock since job is being terminated
 	nc.releaseBuildLock(job)
 
@@ -797,11 +804,11 @@ func (nc *Client) KillJob(job *types.Job) error {
 	if job.Metrics.JobEnd == nil {
 		job.Metrics.JobEnd = &now
 	}
-	
+
 	if len(errors) > 0 {
 		return fmt.Errorf("failed to kill some jobs: %s", strings.Join(errors, ", "))
 	}
-	
+
 	nc.logger.WithField("job_id", job.ID).Info("Job termination completed")
 	return nil
 }
@@ -812,19 +819,19 @@ func (nc *Client) CleanupJob(job *types.Job) error {
 	if err := nc.KillJob(job); err != nil {
 		nc.logger.WithError(err).Warn("Failed to kill job during cleanup")
 	}
-	
+
 	// Clean up any temporary registry images
 	if err := nc.cleanupTempImages(job); err != nil {
 		nc.logger.WithError(err).Warn("Failed to cleanup temporary images")
 	}
-	
+
 	return nil
 }
 
 // CleanupFailedJobs removes dead/failed jobs from Nomad after capturing their details
 func (nc *Client) CleanupFailedJobs(job *types.Job) error {
 	var errors []string
-	
+
 	// Clean up build job if it's dead/failed
 	if job.BuildJobID != "" {
 		if status, err := nc.getJobStatus(job.BuildJobID); err == nil && (status == "failed" || status == "dead") {
@@ -836,7 +843,7 @@ func (nc *Client) CleanupFailedJobs(job *types.Job) error {
 			}
 		}
 	}
-	
+
 	// Clean up test jobs if they're dead/failed
 	for _, testJobID := range job.TestJobIDs {
 		if status, err := nc.getJobStatus(testJobID); err == nil && (status == "failed" || status == "dead") {
@@ -847,7 +854,7 @@ func (nc *Client) CleanupFailedJobs(job *types.Job) error {
 			}
 		}
 	}
-	
+
 	if job.AgentJobID != "" {
 		if status, err := nc.getJobStatus(job.AgentJobID); err == nil && (status == "failed" || status == "dead") {
 			if _, _, err := nc.client.Jobs().Deregister(job.AgentJobID, true, &nomadapi.WriteOptions{}); err != nil {
@@ -858,7 +865,7 @@ func (nc *Client) CleanupFailedJobs(job *types.Job) error {
 		}
 	}
 
-	// Clean up publish job if it's dead/failed  
+	// Clean up publish job if it's dead/failed
 	if job.PublishJobID != "" {
 		if status, err := nc.getJobStatus(job.PublishJobID); err == nil && (status == "failed" || status == "dead") {
 			if _, _, err := nc.client.Jobs().Deregister(job.PublishJobID, true, &nomadapi.WriteOptions{}); err != nil {
@@ -868,11 +875,11 @@ func (nc *Client) CleanupFailedJobs(job *types.Job) error {
 			}
 		}
 	}
-	
+
 	if len(errors) > 0 {
 		return fmt.Errorf("failed to cleanup some jobs: %s", strings.Join(errors, ", "))
 	}
-	
+
 	return nil
 }
 
@@ -930,8 +937,8 @@ func (nc *Client) getJobStatus(nomadJobID string) (string, error) {
 			// If deployment is still running, job is not failed yet
 			if latestDeploy.Status == "running" {
 				nc.logger.WithFields(logrus.Fields{
-					"job_id":           nomadJobID,
-					"deployment_id":    latestDeploy.ID,
+					"job_id":            nomadJobID,
+					"deployment_id":     latestDeploy.ID,
 					"deployment_status": latestDeploy.Status,
 				}).Debug("Deployment still running, waiting for Nomad to reschedule")
 				return "pending", nil
@@ -954,7 +961,7 @@ func (nc *Client) getJobStatus(nomadJobID string) (string, error) {
 	if *job.Status == "dead" && (allocs == nil || len(allocs) == 0) {
 		return "failed", nil
 	}
-	
+
 	// Check for placement failures - jobs that are stuck pending
 	// If job has been pending for a long time with no running allocations, it may be unplaceable
 	if *job.Status == "pending" && len(allocs) > 0 {
@@ -973,7 +980,7 @@ func (nc *Client) getJobStatus(nomadJobID string) (string, error) {
 				for _, eval := range evals {
 					if eval.FailedTGAllocs != nil && len(eval.FailedTGAllocs) > 0 {
 						nc.logger.WithFields(logrus.Fields{
-							"job_id": nomadJobID,
+							"job_id":  nomadJobID,
 							"eval_id": eval.ID,
 						}).Warn("Job cannot be placed - placement failures detected")
 						return "failed", nil
@@ -982,7 +989,7 @@ func (nc *Client) getJobStatus(nomadJobID string) (string, error) {
 			}
 		}
 	}
-	
+
 	if err == nil && len(allocs) > 0 {
 		// First pass: collect allocation status counts
 		// Don't immediately fail if some allocations failed - Nomad may be rescheduling
@@ -1061,7 +1068,7 @@ func (nc *Client) getJobStatus(nomadJobID string) (string, error) {
 			return "failed", nil
 		}
 	}
-	
+
 	// Fall back to basic job status
 	switch *job.Status {
 	case "pending":
@@ -1083,14 +1090,14 @@ func (nc *Client) getJobLogs(nomadJobID string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get allocations for job %s: %w", nomadJobID, err)
 	}
-	
+
 	if len(allocs) == 0 {
 		nc.logger.WithField("job_id", nomadJobID).Warn("No allocations found for job")
 		return []string{"No allocations found - job may have failed to schedule"}, nil
 	}
-	
+
 	var allLogs []string
-	
+
 	// Process each allocation
 	for _, alloc := range allocs {
 		// Get logs from each task in the allocation
@@ -1100,7 +1107,7 @@ func (nc *Client) getJobLogs(nomadJobID string) ([]string, error) {
 			if err != nil {
 				nc.logger.WithError(err).WithFields(logrus.Fields{
 					"alloc_id": alloc.ID,
-					"task": taskName,
+					"task":     taskName,
 				}).Warn("Failed to get stdout logs")
 			} else {
 				for _, line := range stdoutLogs {
@@ -1109,13 +1116,13 @@ func (nc *Client) getJobLogs(nomadJobID string) ([]string, error) {
 					}
 				}
 			}
-			
+
 			// Get stderr logs
 			stderrLogs, err := nc.getTaskLogs(alloc.ID, taskName, "stderr")
 			if err != nil {
 				nc.logger.WithError(err).WithFields(logrus.Fields{
 					"alloc_id": alloc.ID,
-					"task": taskName,
+					"task":     taskName,
 				}).Warn("Failed to get stderr logs")
 			} else {
 				for _, line := range stderrLogs {
@@ -1126,18 +1133,18 @@ func (nc *Client) getJobLogs(nomadJobID string) ([]string, error) {
 			}
 		}
 	}
-	
+
 	if len(allLogs) == 0 {
 		// If no logs found, try to get allocation failure information
 		for _, alloc := range allocs {
 			if alloc.ClientStatus == "failed" {
 				allLogs = append(allLogs, fmt.Sprintf("Allocation %s failed", alloc.ID))
-				
+
 				// Add task state information
 				for taskName, taskState := range alloc.TaskStates {
 					if taskState.Failed {
 						allLogs = append(allLogs, fmt.Sprintf("Task %s failed in state: %s", taskName, taskState.State))
-						
+
 						// Add task events
 						for _, event := range taskState.Events {
 							allLogs = append(allLogs, fmt.Sprintf("Task %s event: %s - %s", taskName, event.Type, event.DisplayMessage))
@@ -1147,7 +1154,7 @@ func (nc *Client) getJobLogs(nomadJobID string) ([]string, error) {
 			}
 		}
 	}
-	
+
 	return allLogs, nil
 }
 
@@ -1164,14 +1171,14 @@ func (nc *Client) getTaskLogs(allocID, taskName, logType string) ([]string, erro
 
 	// Use the correct Logs API signature
 	logStreamChan, errChan := nc.client.AllocFS().Logs(
-		alloc,     // *Allocation
-		false,     // follow
-		taskName,  // task name
-		logType,   // log type (stdout/stderr)
-		"start",   // origin
-		0,         // offset
-		cancelCh,  // cancel chan
-		nil,       // query options
+		alloc,    // *Allocation
+		false,    // follow
+		taskName, // task name
+		logType,  // log type (stdout/stderr)
+		"start",  // origin
+		0,        // offset
+		cancelCh, // cancel chan
+		nil,      // query options
 	)
 
 	var logs []string
@@ -1224,7 +1231,7 @@ func (nc *Client) getJobErrorDetails(nomadJobID string) (string, error) {
 	if err != nil {
 		return "Failed to get job allocations", nil
 	}
-	
+
 	// If no allocations, job failed to schedule
 	if len(allocs) == 0 {
 		// Get job evaluations to understand why it failed to schedule
@@ -1238,7 +1245,7 @@ func (nc *Client) getJobErrorDetails(nomadJobID string) (string, error) {
 		}
 		return "Job failed to schedule - no allocations placed", nil
 	}
-	
+
 	// Check allocation failures
 	var errorMessages []string
 	for _, alloc := range allocs {
@@ -1250,10 +1257,10 @@ func (nc *Client) getJobErrorDetails(nomadJobID string) (string, error) {
 						// Get the most recent failed event
 						if len(taskState.Events) > 0 {
 							lastEvent := taskState.Events[len(taskState.Events)-1]
-							errorMessages = append(errorMessages, 
+							errorMessages = append(errorMessages,
 								fmt.Sprintf("Task '%s': %s - %s", taskName, lastEvent.Type, lastEvent.DisplayMessage))
 						} else {
-							errorMessages = append(errorMessages, 
+							errorMessages = append(errorMessages,
 								fmt.Sprintf("Task '%s' failed", taskName))
 						}
 					}
@@ -1261,11 +1268,11 @@ func (nc *Client) getJobErrorDetails(nomadJobID string) (string, error) {
 			}
 		}
 	}
-	
+
 	if len(errorMessages) > 0 {
 		return fmt.Sprintf("%s", errorMessages[0]), nil // Return first error for brevity
 	}
-	
+
 	return "Unknown failure", nil
 }
 
@@ -1274,32 +1281,32 @@ func (nc *Client) getBuildJobNodeID(buildJobID string) (string, error) {
 	if buildJobID == "" {
 		return "", fmt.Errorf("build job ID is empty")
 	}
-	
+
 	_, _, err := nc.client.Jobs().Info(buildJobID, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to get job info for %s: %w", buildJobID, err)
 	}
-	
+
 	// Get allocations for the build job
 	allocs, _, err := nc.client.Jobs().Allocations(buildJobID, false, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to get allocations for job %s: %w", buildJobID, err)
 	}
-	
+
 	// Find a completed allocation to get the node ID
 	for _, alloc := range allocs {
 		if alloc.ClientStatus == "complete" && alloc.NodeID != "" {
 			return alloc.NodeID, nil
 		}
 	}
-	
+
 	// If no completed allocation, try any allocation with a node ID
 	for _, alloc := range allocs {
 		if alloc.NodeID != "" {
 			return alloc.NodeID, nil
 		}
 	}
-	
+
 	return "", fmt.Errorf("no allocations found with node ID for build job %s", buildJobID)
 }
 
@@ -1314,31 +1321,31 @@ func (nc *Client) startTestPhase(job *types.Job) error {
 		nc.logger.WithField("job_id", job.ID).Info("No tests configured, skipping test phase")
 		return nc.startPublishPhase(job)
 	}
-	
+
 	// Get the build job's node ID to avoid scheduling test jobs on the same node
 	buildNodeID, err := nc.getBuildJobNodeID(job.BuildJobID)
 	if err != nil {
 		nc.logger.WithError(err).Warn("Failed to get build job node ID, proceeding without node constraints")
 		buildNodeID = "" // Empty string will disable node constraints
 	}
-	
+
 	nc.logger.WithFields(logrus.Fields{
-		"job_id": job.ID,
-		"build_job_id": job.BuildJobID, 
+		"job_id":        job.ID,
+		"build_job_id":  job.BuildJobID,
 		"build_node_id": buildNodeID,
 	}).Info("Starting test phase with node constraint to avoid Docker layer conflicts")
-	
+
 	testJobSpecs, err := nc.CreateTestJobSpecs(job, buildNodeID)
 	if err != nil {
 		return fmt.Errorf("failed to create test job specs: %w", err)
 	}
-	
+
 	if len(testJobSpecs) == 0 {
 		// No test jobs to run, skip to publish phase
 		nc.logger.WithField("job_id", job.ID).Info("No test jobs created, skipping test phase")
 		return nc.startPublishPhase(job)
 	}
-	
+
 	// Use proper WriteOptions and RegisterOpts to match CLI behavior
 	registerOpts := &nomadapi.RegisterOptions{
 		PolicyOverride: false,
@@ -1348,13 +1355,13 @@ func (nc *Client) startTestPhase(job *types.Job) error {
 		Region:    nc.config.Nomad.Region,
 		Namespace: nc.config.Nomad.Namespace,
 	}
-	
+
 	// Submit all test jobs
 	var testJobIDs []string
 	for i, testJobSpec := range testJobSpecs {
 		// Log the job specification for debugging
 		nc.logJobSpec(testJobSpec, fmt.Sprintf("test-%d", i))
-		
+
 		evalID, _, err := nc.client.Jobs().RegisterOpts(testJobSpec, registerOpts, writeOpts)
 		if err != nil {
 			// Check for specific Vault template errors and provide better feedback
@@ -1367,25 +1374,25 @@ func (nc *Client) startTestPhase(job *types.Job) error {
 			}
 			return fmt.Errorf("failed to submit test job %s to Nomad: %w", *testJobSpec.ID, err)
 		}
-		
+
 		testJobIDs = append(testJobIDs, *testJobSpec.ID)
-		
+
 		nc.logger.WithFields(logrus.Fields{
-			"job_id":      job.ID,
-			"nomad_job":   *testJobSpec.ID,
-			"eval_id":     evalID,
-			"test_index":  i,
+			"job_id":     job.ID,
+			"nomad_job":  *testJobSpec.ID,
+			"eval_id":    evalID,
+			"test_index": i,
 		}).Info("Test job submitted to Nomad")
 	}
-	
+
 	job.TestJobIDs = testJobIDs
-	
+
 	nc.logger.WithFields(logrus.Fields{
 		"job_id":       job.ID,
 		"test_jobs":    len(testJobIDs),
 		"test_job_ids": testJobIDs,
 	}).Info("All test jobs submitted to Nomad - TestJobIDs set in memory")
-	
+
 	// Note: TestJobIDs need to be persisted by the caller to ensure
 	// they're available for subsequent status checks and log capture
 	return nil
@@ -1396,10 +1403,10 @@ func (nc *Client) startPublishPhase(job *types.Job) error {
 	if err != nil {
 		return fmt.Errorf("failed to create publish job spec: %w", err)
 	}
-	
+
 	// Log the job specification for debugging
 	nc.logJobSpec(publishJobSpec, "publish")
-	
+
 	// Use proper WriteOptions and RegisterOpts to match CLI behavior
 	registerOpts := &nomadapi.RegisterOptions{
 		PolicyOverride: false,
@@ -1409,7 +1416,7 @@ func (nc *Client) startPublishPhase(job *types.Job) error {
 		Region:    nc.config.Nomad.Region,
 		Namespace: nc.config.Nomad.Namespace,
 	}
-	
+
 	evalID, _, err := nc.client.Jobs().RegisterOpts(publishJobSpec, registerOpts, writeOpts)
 	if err != nil {
 		// Check for specific Vault template errors and provide better feedback
@@ -1422,13 +1429,13 @@ func (nc *Client) startPublishPhase(job *types.Job) error {
 		}
 		return fmt.Errorf("failed to submit publish job to Nomad: %w", err)
 	}
-	
+
 	job.PublishJobID = *publishJobSpec.ID
-	
+
 	nc.logger.WithFields(logrus.Fields{
-		"job_id":      job.ID,
-		"nomad_job":   *publishJobSpec.ID,
-		"eval_id":     evalID,
+		"job_id":    job.ID,
+		"nomad_job": *publishJobSpec.ID,
+		"eval_id":   evalID,
 	}).Info("Publish job submitted to Nomad")
 
 	return nil
@@ -1557,10 +1564,10 @@ func (nc *Client) StartPublishPhaseAfterExternalTest(job *types.Job) error {
 func (nc *Client) cleanupTempImages(job *types.Job) error {
 	// Create a cleanup job to remove temporary images from registry
 	cleanupJobSpec := nc.createCleanupJobSpec(job)
-	
+
 	// Log the job specification for debugging
 	nc.logJobSpec(cleanupJobSpec, "cleanup")
-	
+
 	// Use proper WriteOptions and RegisterOpts to match CLI behavior
 	registerOpts := &nomadapi.RegisterOptions{
 		PolicyOverride: false,
@@ -1570,18 +1577,18 @@ func (nc *Client) cleanupTempImages(job *types.Job) error {
 		Region:    nc.config.Nomad.Region,
 		Namespace: nc.config.Nomad.Namespace,
 	}
-	
+
 	evalID, _, err := nc.client.Jobs().RegisterOpts(cleanupJobSpec, registerOpts, writeOpts)
 	if err != nil {
 		return fmt.Errorf("failed to submit cleanup job to Nomad: %w", err)
 	}
-	
+
 	nc.logger.WithFields(logrus.Fields{
-		"job_id":      job.ID,
-		"nomad_job":   *cleanupJobSpec.ID,
-		"eval_id":     evalID,
+		"job_id":    job.ID,
+		"nomad_job": *cleanupJobSpec.ID,
+		"eval_id":   evalID,
 	}).Info("Cleanup job submitted to Nomad")
-	
+
 	return nil
 }
 
@@ -1605,7 +1612,7 @@ func (nc *Client) logJobSpec(jobSpec *nomadapi.Job, phase string) {
 			// Encode as base64 to avoid escaping hell
 			encoded := base64.StdEncoding.EncodeToString([]byte(hcl))
 			logEntry.WithField("job_spec_hcl_b64", encoded).Debug("Generated Nomad job specification (HCL base64 encoded)")
-			
+
 			// Also log decode instructions
 			logEntry.Info("To decode HCL: echo 'BASE64_STRING' | base64 -d > job.hcl")
 		}
@@ -1618,8 +1625,8 @@ func (nc *Client) logJobSpec(jobSpec *nomadapi.Job, phase string) {
 			// Encode JSON as base64 too for consistency
 			encoded := base64.StdEncoding.EncodeToString(jsonSpec)
 			logEntry.WithField("job_spec_json_b64", encoded).Debug("Generated Nomad job specification (JSON base64 encoded)")
-			
-			// Also log decode instructions  
+
+			// Also log decode instructions
 			logEntry.Info("To decode JSON: echo 'BASE64_STRING' | base64 -d | jq")
 		}
 	}
@@ -1628,13 +1635,13 @@ func (nc *Client) logJobSpec(jobSpec *nomadapi.Job, phase string) {
 // JobSpecToHCL converts a job specification to HCL-like format for debugging
 func (nc *Client) JobSpecToHCL(jobSpec *nomadapi.Job) (string, error) {
 	var hcl strings.Builder
-	
+
 	hcl.WriteString(fmt.Sprintf("job \"%s\" {\n", *jobSpec.ID))
 	hcl.WriteString(fmt.Sprintf("  name      = \"%s\"\n", *jobSpec.Name))
 	hcl.WriteString(fmt.Sprintf("  type      = \"%s\"\n", *jobSpec.Type))
 	hcl.WriteString(fmt.Sprintf("  namespace = \"%s\"\n", *jobSpec.Namespace))
 	hcl.WriteString(fmt.Sprintf("  region    = \"%s\"\n", *jobSpec.Region))
-	
+
 	if len(jobSpec.Datacenters) > 0 {
 		hcl.WriteString("  datacenters = [")
 		for i, dc := range jobSpec.Datacenters {
@@ -1645,7 +1652,7 @@ func (nc *Client) JobSpecToHCL(jobSpec *nomadapi.Job) (string, error) {
 		}
 		hcl.WriteString("]\n")
 	}
-	
+
 	// Add meta fields
 	if len(jobSpec.Meta) > 0 {
 		hcl.WriteString("\n  meta {\n")
@@ -1654,19 +1661,19 @@ func (nc *Client) JobSpecToHCL(jobSpec *nomadapi.Job) (string, error) {
 		}
 		hcl.WriteString("  }\n")
 	}
-	
+
 	// Add task groups
 	for _, tg := range jobSpec.TaskGroups {
 		hcl.WriteString(fmt.Sprintf("\n  group \"%s\" {\n", *tg.Name))
 		hcl.WriteString(fmt.Sprintf("    count = %d\n", *tg.Count))
-		
+
 		// Add restart policy
 		if tg.RestartPolicy != nil {
 			hcl.WriteString("\n    restart {\n")
 			hcl.WriteString(fmt.Sprintf("      attempts = %d\n", *tg.RestartPolicy.Attempts))
 			hcl.WriteString("    }\n")
 		}
-		
+
 		// Add network configuration
 		if len(tg.Networks) > 0 {
 			for _, network := range tg.Networks {
@@ -1677,19 +1684,19 @@ func (nc *Client) JobSpecToHCL(jobSpec *nomadapi.Job) (string, error) {
 				hcl.WriteString("    }\n")
 			}
 		}
-		
+
 		// Add ephemeral disk
 		if tg.EphemeralDisk != nil {
 			hcl.WriteString("\n    ephemeral_disk {\n")
 			hcl.WriteString(fmt.Sprintf("      size = %d\n", *tg.EphemeralDisk.SizeMB))
 			hcl.WriteString("    }\n")
 		}
-		
+
 		// Add tasks
 		for _, task := range tg.Tasks {
 			hcl.WriteString(fmt.Sprintf("\n    task \"%s\" {\n", task.Name))
 			hcl.WriteString(fmt.Sprintf("      driver = \"%s\"\n", task.Driver))
-			
+
 			// Add task config
 			if len(task.Config) > 0 {
 				hcl.WriteString("\n      config {\n")
@@ -1737,7 +1744,7 @@ func (nc *Client) JobSpecToHCL(jobSpec *nomadapi.Job) (string, error) {
 				}
 				hcl.WriteString("      }\n")
 			}
-			
+
 			// Add environment variables
 			if len(task.Env) > 0 {
 				hcl.WriteString("\n      env {\n")
@@ -1746,7 +1753,7 @@ func (nc *Client) JobSpecToHCL(jobSpec *nomadapi.Job) (string, error) {
 				}
 				hcl.WriteString("      }\n")
 			}
-			
+
 			// Add resources
 			if task.Resources != nil {
 				hcl.WriteString("\n      resources {\n")
@@ -1761,7 +1768,7 @@ func (nc *Client) JobSpecToHCL(jobSpec *nomadapi.Job) (string, error) {
 				}
 				hcl.WriteString("      }\n")
 			}
-			
+
 			// Add Vault configuration
 			if task.Vault != nil {
 				hcl.WriteString("\n      vault {\n")
@@ -1783,7 +1790,7 @@ func (nc *Client) JobSpecToHCL(jobSpec *nomadapi.Job) (string, error) {
 				}
 				hcl.WriteString("      }\n")
 			}
-			
+
 			// Add templates
 			if len(task.Templates) > 0 {
 				for _, template := range task.Templates {
@@ -1803,15 +1810,15 @@ func (nc *Client) JobSpecToHCL(jobSpec *nomadapi.Job) (string, error) {
 					hcl.WriteString("      }\n")
 				}
 			}
-			
+
 			hcl.WriteString("    }\n")
 		}
-		
+
 		hcl.WriteString("  }\n")
 	}
-	
+
 	hcl.WriteString("}\n")
-	
+
 	return hcl.String(), nil
 }
 
@@ -1822,20 +1829,20 @@ func (nc *Client) capturePhaseLogs(job *types.Job, phase string) error {
 		if job.BuildJobID == "" {
 			return nil // No job to capture logs from
 		}
-		
+
 		logs, err := nc.getJobLogs(job.BuildJobID)
 		if err != nil {
 			return fmt.Errorf("failed to get logs for build phase: %w", err)
 		}
-		
+
 		job.Logs.Build = logs
-		
+
 		nc.logger.WithFields(logrus.Fields{
-			"job_id": job.ID,
-			"phase":  phase,
+			"job_id":    job.ID,
+			"phase":     phase,
 			"log_lines": len(logs),
 		}).Info("Captured build phase logs")
-		
+
 	case "test":
 		var testJobIDs []string
 
@@ -1895,25 +1902,25 @@ func (nc *Client) capturePhaseLogs(job *types.Job, phase string) error {
 			"test_jobs": len(testJobIDs),
 			"log_lines": totalLogLines,
 		}).Info("Captured test phase logs")
-		
+
 	case "publish":
 		if job.PublishJobID == "" {
 			return nil // No job to capture logs from
 		}
-		
+
 		logs, err := nc.getJobLogs(job.PublishJobID)
 		if err != nil {
 			return fmt.Errorf("failed to get logs for publish phase: %w", err)
 		}
-		
+
 		job.Logs.Publish = logs
-		
+
 		nc.logger.WithFields(logrus.Fields{
-			"job_id": job.ID,
-			"phase":  phase,
+			"job_id":    job.ID,
+			"phase":     phase,
 			"log_lines": len(logs),
 		}).Info("Captured publish phase logs")
-		
+
 	default:
 		return fmt.Errorf("unknown phase: %s", phase)
 	}

@@ -296,13 +296,14 @@ func agentTemplates(job *types.Job) []*nomadapi.Template {
 			RightDelim:   stringPtr("%]"),
 		},
 	}
-	if job.Config.GitCredentialsPath != "" {
-		templates = append(templates, gitCredentialsTemplate(job.Config.GitCredentialsPath, "noop"))
-	}
 	if job.Config.Agent != nil {
 		for i, secret := range job.Config.Agent.VaultSecrets {
 			templates = append(templates, generateVaultSecretTemplate(secret, i))
 		}
+	}
+	// Last, so that git_credentials_path wins when both set the same variable.
+	if job.Config.GitCredentialsPath != "" {
+		templates = append(templates, gitCredentialsEnvTemplate(job.Config.GitCredentialsPath))
 	}
 	return templates
 }
@@ -345,18 +346,21 @@ func (nc *Client) updateAgentJobStatus(job *types.Job) (*types.Job, error) {
 		return job, nil
 	}
 	status, err := nc.getJobStatus(job.AgentJobID)
+	if err != nil || (status != "pending" && status != "running") {
+		nc.forgetAgentLogHeads(job.AgentJobID)
+	}
 	if err != nil {
 		return job, fmt.Errorf("failed to get agent job status: %w", err)
 	}
 
 	switch status {
 	case "pending", "running":
-		if err := nc.captureAgentLogs(job); err != nil {
+		if err := nc.captureAgentLogs(job, nc.runningAgentLogHeads(job.AgentJobID)); err != nil {
 			nc.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to capture agent logs")
 		}
 		nc.applyAgentPhase(job)
 	case "complete":
-		if err := nc.captureAgentLogs(job); err != nil {
+		if err := nc.captureAgentLogs(job, nil); err != nil {
 			nc.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to capture agent logs")
 		}
 		nc.storeAgentResult(job)
@@ -372,7 +376,7 @@ func (nc *Client) updateAgentJobStatus(job *types.Job) (*types.Job, error) {
 		}
 		nc.releaseBuildLock(job)
 	case "failed":
-		if err := nc.captureAgentLogs(job); err != nil {
+		if err := nc.captureAgentLogs(job, nil); err != nil {
 			nc.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to capture failed agent logs")
 		}
 		nc.storeAgentResult(job)
@@ -426,11 +430,33 @@ func (nc *Client) storeAgentResult(job *types.Job) {
 	job.AgentResult = result
 }
 
-func (nc *Client) captureAgentLogs(job *types.Job) error {
+// runningAgentLogHeads returns the cached log heads of a running agent job. The
+// caller must hold the job lock while it uses the map.
+func (nc *Client) runningAgentLogHeads(nomadJobID string) map[string]string {
+	nc.agentLogHeadsMu.Lock()
+	defer nc.agentLogHeadsMu.Unlock()
+	if nc.agentLogHeads == nil {
+		nc.agentLogHeads = map[string]map[string]string{}
+	}
+	if nc.agentLogHeads[nomadJobID] == nil {
+		nc.agentLogHeads[nomadJobID] = map[string]string{}
+	}
+	return nc.agentLogHeads[nomadJobID]
+}
+
+func (nc *Client) forgetAgentLogHeads(nomadJobID string) {
+	nc.agentLogHeadsMu.Lock()
+	defer nc.agentLogHeadsMu.Unlock()
+	delete(nc.agentLogHeads, nomadJobID)
+}
+
+// captureAgentLogs reads the agent log into the job. heads is passed on to
+// getWindowedJobLogs.
+func (nc *Client) captureAgentLogs(job *types.Job, heads map[string]string) error {
 	if job.AgentJobID == "" {
 		return nil
 	}
-	logs, err := nc.getWindowedJobLogs(job.AgentJobID, "agent")
+	logs, err := nc.getWindowedJobLogs(job.AgentJobID, "agent", heads)
 	if err != nil {
 		return err
 	}
@@ -440,7 +466,8 @@ func (nc *Client) captureAgentLogs(job *types.Job) error {
 
 // FollowUpBuildJobConfig builds a normal build job for the agent's pushed branch.
 // It returns nil when the follow-up is disabled, the checkout has no Dockerfile,
-// or the review still requires changes.
+// or the review still requires changes. It must copy every field of
+// types.FollowUpBuildConfig.
 func FollowUpBuildJobConfig(parent *types.Job) (*types.JobConfig, error) {
 	if parent == nil || !parent.Config.IsAgent() {
 		return nil, nil
@@ -520,7 +547,9 @@ func parseAgentPhaseFromLogs(logs []string) types.JobStatus {
 	return phase
 }
 
-func (nc *Client) getWindowedJobLogs(nomadJobID, phase string) ([]string, error) {
+// getWindowedJobLogs reads the head and tail of each task log. When heads is not
+// nil, a full head is stored there and taken from there on the next call.
+func (nc *Client) getWindowedJobLogs(nomadJobID, phase string, heads map[string]string) ([]string, error) {
 	allocs, _, err := nc.client.Jobs().Allocations(nomadJobID, false, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get allocations for job %s: %w", nomadJobID, err)
@@ -545,7 +574,12 @@ func (nc *Client) getWindowedJobLogs(nomadJobID, phase string) ([]string, error)
 		}
 		for _, taskName := range taskNames {
 			for _, logType := range []string{"stdout", "stderr"} {
-				head, truncated, err := nc.readTaskLogWindow(alloc, taskName, logType, "start", 0, agentLogHeadBytes)
+				stream := alloc.ID + "/" + taskName + "/" + logType
+				head, truncated := heads[stream]
+				var err error
+				if !truncated {
+					head, truncated, err = nc.readTaskLogWindow(alloc, taskName, logType, "start", 0, agentLogHeadBytes)
+				}
 				if err != nil {
 					nc.logger.WithError(err).WithFields(logrus.Fields{
 						"alloc_id": alloc.ID,
@@ -553,6 +587,9 @@ func (nc *Client) getWindowedJobLogs(nomadJobID, phase string) ([]string, error)
 						"log_type": logType,
 					}).Warn("Failed to read agent log head")
 					continue
+				}
+				if heads != nil && len(head) >= agentLogHeadBytes {
+					heads[stream] = head
 				}
 				content := head
 				if truncated {

@@ -10,6 +10,7 @@ import (
 	consulapi "github.com/hashicorp/consul/api"
 	"github.com/sirupsen/logrus"
 
+	"nomad-mcp-builder/internal/nomad"
 	"nomad-mcp-builder/pkg/types"
 )
 
@@ -26,12 +27,12 @@ func NewConsulStorage(address, token, datacenter, keyPrefix string) (*ConsulStor
 	config.Address = address
 	config.Token = token
 	config.Datacenter = datacenter
-	
+
 	client, err := consulapi.NewClient(config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Consul client: %w", err)
 	}
-	
+
 	return &ConsulStorage{
 		client:    client,
 		keyPrefix: keyPrefix,
@@ -39,107 +40,206 @@ func NewConsulStorage(address, token, datacenter, keyPrefix string) (*ConsulStor
 	}, nil
 }
 
-// StoreJob stores a job in Consul KV
+// StoreJob stores a new job in Consul KV and lists it as active until it finishes.
 func (cs *ConsulStorage) StoreJob(job *types.Job) error {
+	if err := cs.putJob(job); err != nil {
+		return err
+	}
+	if job.Status.IsTerminal() {
+		return nil
+	}
+	return cs.markActive(job)
+}
+
+// putJob writes a job record. Oversize logs are truncated in the stored copy
+// only, because Consul rejects large values.
+func (cs *ConsulStorage) putJob(job *types.Job) error {
 	key := fmt.Sprintf("%s/jobs/%s", cs.keyPrefix, job.ID)
-	
-	data, err := json.Marshal(job)
+
+	stored := *job
+	stored.Logs = nomad.BoundStoredLogs(job.Logs)
+	data, err := json.Marshal(stored)
 	if err != nil {
 		return fmt.Errorf("failed to marshal job: %w", err)
 	}
-	
+
 	pair := &consulapi.KVPair{
 		Key:   key,
 		Value: data,
 	}
-	
+
 	_, err = cs.client.KV().Put(pair, nil)
 	if err != nil {
 		return fmt.Errorf("failed to store job in Consul: %w", err)
 	}
-	
+
 	cs.logger.WithField("job_id", job.ID).Debug("Job stored in Consul")
+	return nil
+}
+
+// The active index has one key per unfinished job, with the owner as its value.
+// It lets the monitor and the owner limit skip finished jobs. An entry can
+// outlive its job when a delete fails, so readers still check the job itself.
+
+func (cs *ConsulStorage) activePrefix() string {
+	return fmt.Sprintf("%s/active/", cs.keyPrefix)
+}
+
+func (cs *ConsulStorage) markActive(job *types.Job) error {
+	pair := &consulapi.KVPair{Key: cs.activePrefix() + job.ID, Value: []byte(job.Config.Owner)}
+	if _, err := cs.client.KV().Put(pair, nil); err != nil {
+		return fmt.Errorf("failed to add job to the active index: %w", err)
+	}
+	return nil
+}
+
+func (cs *ConsulStorage) clearActive(jobID string) error {
+	if _, err := cs.client.KV().Delete(cs.activePrefix()+jobID, nil); err != nil {
+		return fmt.Errorf("failed to remove job from the active index: %w", err)
+	}
+	return nil
+}
+
+// activeJobIDs returns the unfinished jobs, of one owner when owner is not nil.
+func (cs *ConsulStorage) activeJobIDs(owner *string) ([]string, error) {
+	pairs, _, err := cs.client.KV().List(cs.activePrefix(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list active jobs from Consul: %w", err)
+	}
+	var jobIDs []string
+	for _, pair := range pairs {
+		if owner == nil || string(pair.Value) == *owner {
+			jobIDs = append(jobIDs, strings.TrimPrefix(pair.Key, cs.activePrefix()))
+		}
+	}
+	return jobIDs, nil
+}
+
+// ListActiveJobs returns the IDs of all unfinished jobs.
+func (cs *ConsulStorage) ListActiveJobs() ([]string, error) {
+	return cs.activeJobIDs(nil)
+}
+
+// RebuildActiveJobIndex makes the index match the stored jobs. It covers jobs
+// stored by a version without the index and entries that a failed write or
+// delete left wrong. It reads every stored job.
+func (cs *ConsulStorage) RebuildActiveJobIndex() error {
+	indexed, err := cs.ListActiveJobs()
+	if err != nil {
+		return err
+	}
+	jobIDs, err := cs.ListJobs()
+	if err != nil {
+		return err
+	}
+	unfinished := map[string]bool{}
+	for _, jobID := range jobIDs {
+		job, err := cs.GetJob(jobID)
+		if err != nil {
+			return fmt.Errorf("failed to get job %s while rebuilding the active index: %w", jobID, err)
+		}
+		if job.Status.IsTerminal() {
+			continue
+		}
+		unfinished[jobID] = true
+		if err := cs.markActive(job); err != nil {
+			return err
+		}
+	}
+	for _, jobID := range indexed {
+		if !unfinished[jobID] {
+			if err := cs.clearActive(jobID); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
 // GetJob retrieves a job from Consul KV
 func (cs *ConsulStorage) GetJob(jobID string) (*types.Job, error) {
 	key := fmt.Sprintf("%s/jobs/%s", cs.keyPrefix, jobID)
-	
+
 	pair, _, err := cs.client.KV().Get(key, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get job from Consul: %w", err)
 	}
-	
+
 	if pair == nil {
 		return nil, fmt.Errorf("job not found: %s", jobID)
 	}
-	
+
 	var job types.Job
 	if err := json.Unmarshal(pair.Value, &job); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal job: %w", err)
 	}
-	
+
 	return &job, nil
 }
 
 // UpdateJob updates an existing job in Consul KV
 func (cs *ConsulStorage) UpdateJob(job *types.Job) error {
 	job.UpdatedAt = time.Now()
-	return cs.StoreJob(job)
+	if err := cs.putJob(job); err != nil {
+		return err
+	}
+	if job.Status.IsTerminal() {
+		return cs.clearActive(job.ID)
+	}
+	return nil
 }
 
 // DeleteJob removes a job from Consul KV
 func (cs *ConsulStorage) DeleteJob(jobID string) error {
 	key := fmt.Sprintf("%s/jobs/%s", cs.keyPrefix, jobID)
-	
+
 	_, err := cs.client.KV().Delete(key, nil)
 	if err != nil {
 		return fmt.Errorf("failed to delete job from Consul: %w", err)
 	}
-	
+
 	cs.logger.WithField("job_id", jobID).Debug("Job deleted from Consul")
-	return nil
+	return cs.clearActive(jobID)
 }
 
 // ListJobs returns a list of all job IDs
 func (cs *ConsulStorage) ListJobs() ([]string, error) {
 	prefix := fmt.Sprintf("%s/jobs/", cs.keyPrefix)
-	
+
 	pairs, _, err := cs.client.KV().List(prefix, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list jobs from Consul: %w", err)
 	}
-	
+
 	var jobIDs []string
 	for _, pair := range pairs {
 		// Extract job ID from key (remove prefix)
 		jobID := pair.Key[len(prefix):]
 		jobIDs = append(jobIDs, jobID)
 	}
-	
+
 	return jobIDs, nil
 }
 
 // StoreJobHistory stores job history for debugging purposes
 func (cs *ConsulStorage) StoreJobHistory(history *types.JobHistory) error {
 	key := fmt.Sprintf("%s/history/%s", cs.keyPrefix, history.ID)
-	
+
 	data, err := json.Marshal(history)
 	if err != nil {
 		return fmt.Errorf("failed to marshal job history: %w", err)
 	}
-	
+
 	pair := &consulapi.KVPair{
 		Key:   key,
 		Value: data,
 	}
-	
+
 	_, err = cs.client.KV().Put(pair, nil)
 	if err != nil {
 		return fmt.Errorf("failed to store job history in Consul: %w", err)
 	}
-	
+
 	cs.logger.WithField("job_id", history.ID).Debug("Job history stored in Consul")
 	return nil
 }
@@ -147,12 +247,12 @@ func (cs *ConsulStorage) StoreJobHistory(history *types.JobHistory) error {
 // GetJobHistory retrieves job history with pagination
 func (cs *ConsulStorage) GetJobHistory(limit, offset int) ([]types.JobHistory, int, error) {
 	prefix := fmt.Sprintf("%s/history/", cs.keyPrefix)
-	
+
 	pairs, _, err := cs.client.KV().List(prefix, nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to get job history from Consul: %w", err)
 	}
-	
+
 	// Parse and sort by creation time (newest first)
 	var histories []types.JobHistory
 	for _, pair := range pairs {
@@ -163,46 +263,46 @@ func (cs *ConsulStorage) GetJobHistory(limit, offset int) ([]types.JobHistory, i
 		}
 		histories = append(histories, history)
 	}
-	
+
 	// Sort by creation time (newest first)
 	sort.Slice(histories, func(i, j int) bool {
 		return histories[i].CreatedAt.After(histories[j].CreatedAt)
 	})
-	
+
 	total := len(histories)
-	
+
 	// Apply pagination
 	if offset >= total {
 		return []types.JobHistory{}, total, nil
 	}
-	
+
 	end := offset + limit
 	if end > total {
 		end = total
 	}
-	
+
 	return histories[offset:end], total, nil
 }
 
 // CleanupOldHistory removes job history older than the specified duration
 func (cs *ConsulStorage) CleanupOldHistory(maxAge time.Duration) error {
 	prefix := fmt.Sprintf("%s/history/", cs.keyPrefix)
-	
+
 	pairs, _, err := cs.client.KV().List(prefix, nil)
 	if err != nil {
 		return fmt.Errorf("failed to list job history from Consul: %w", err)
 	}
-	
+
 	cutoff := time.Now().Add(-maxAge)
 	var deletedCount int
-	
+
 	for _, pair := range pairs {
 		var history types.JobHistory
 		if err := json.Unmarshal(pair.Value, &history); err != nil {
 			cs.logger.WithError(err).Warn("Failed to unmarshal job history during cleanup")
 			continue
 		}
-		
+
 		if history.CreatedAt.Before(cutoff) {
 			if _, err := cs.client.KV().Delete(pair.Key, nil); err != nil {
 				cs.logger.WithError(err).WithField("key", pair.Key).Warn("Failed to delete old job history")
@@ -211,50 +311,48 @@ func (cs *ConsulStorage) CleanupOldHistory(maxAge time.Duration) error {
 			deletedCount++
 		}
 	}
-	
+
 	cs.logger.WithFields(logrus.Fields{
 		"deleted_count": deletedCount,
 		"max_age":       maxAge,
 	}).Info("Cleaned up old job history")
-	
+
 	return nil
 }
 
 // GetConfiguration retrieves a configuration value from Consul
 func (cs *ConsulStorage) GetConfiguration(key string) (string, error) {
 	fullKey := fmt.Sprintf("%s/config/%s", cs.keyPrefix, key)
-	
+
 	pair, _, err := cs.client.KV().Get(fullKey, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to get configuration from Consul: %w", err)
 	}
-	
+
 	if pair == nil {
 		return "", fmt.Errorf("configuration key not found: %s", key)
 	}
-	
+
 	return string(pair.Value), nil
 }
 
 // SetConfiguration stores a configuration value in Consul
 func (cs *ConsulStorage) SetConfiguration(key, value string) error {
 	fullKey := fmt.Sprintf("%s/config/%s", cs.keyPrefix, key)
-	
+
 	pair := &consulapi.KVPair{
 		Key:   fullKey,
 		Value: []byte(value),
 	}
-	
+
 	_, err := cs.client.KV().Put(pair, nil)
 	if err != nil {
 		return fmt.Errorf("failed to set configuration in Consul: %w", err)
 	}
-	
-	cs.logger.WithFields(logrus.Fields{
-		"key":   key,
-		"value": value,
-	}).Debug("Configuration updated in Consul")
-	
+
+	// The value may be a secret, so only the key is logged.
+	cs.logger.WithField("key", key).Debug("Configuration updated in Consul")
+
 	return nil
 }
 
@@ -271,24 +369,24 @@ func (cs *ConsulStorage) Health() error {
 // Returns a session ID that must be used to release the lock
 func (cs *ConsulStorage) AcquireLock(lockKey string, timeout time.Duration) (string, error) {
 	cs.logger.WithField("lock_key", lockKey).Debug("Attempting to acquire lock")
-	
+
 	// Create a session for the lock
 	session := &consulapi.SessionEntry{
 		TTL:      timeout.String(),
 		Behavior: consulapi.SessionBehaviorRelease,
 		Name:     fmt.Sprintf("build-lock-%s", lockKey),
 	}
-	
+
 	sessionID, _, err := cs.client.Session().Create(session, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to create session for lock: %w", err)
 	}
-	
+
 	cs.logger.WithFields(logrus.Fields{
 		"lock_key":   lockKey,
 		"session_id": sessionID,
 	}).Debug("Session created for lock")
-	
+
 	// Try to acquire the lock
 	fullKey := fmt.Sprintf("%s/locks/%s", cs.keyPrefix, lockKey)
 	pair := &consulapi.KVPair{
@@ -296,7 +394,7 @@ func (cs *ConsulStorage) AcquireLock(lockKey string, timeout time.Duration) (str
 		Value:   []byte(sessionID),
 		Session: sessionID,
 	}
-	
+
 	// Use the Acquire method which is atomic
 	acquired, _, err := cs.client.KV().Acquire(pair, nil)
 	if err != nil {
@@ -304,18 +402,18 @@ func (cs *ConsulStorage) AcquireLock(lockKey string, timeout time.Duration) (str
 		cs.client.Session().Destroy(sessionID, nil)
 		return "", fmt.Errorf("failed to acquire lock: %w", err)
 	}
-	
+
 	if !acquired {
 		// Lock is held by someone else, clean up session
 		cs.client.Session().Destroy(sessionID, nil)
 		return "", fmt.Errorf("lock is already held by another process")
 	}
-	
+
 	cs.logger.WithFields(logrus.Fields{
 		"lock_key":   lockKey,
 		"session_id": sessionID,
 	}).Info("Lock acquired successfully")
-	
+
 	return sessionID, nil
 }
 
@@ -371,9 +469,9 @@ func (cs *ConsulStorage) ReleaseLock(lockKey, sessionID string) error {
 	// Verify this session owns the lock
 	if existingPair.Session != sessionID {
 		cs.logger.WithFields(logrus.Fields{
-			"lock_key":        lockKey,
-			"session_id":      sessionID,
-			"actual_session":  existingPair.Session,
+			"lock_key":       lockKey,
+			"session_id":     sessionID,
+			"actual_session": existingPair.Session,
 		}).Warn("Lock is held by a different session")
 		// Destroy our session since we don't own the lock
 		cs.client.Session().Destroy(sessionID, nil)
@@ -596,9 +694,9 @@ func (cs *ConsulStorage) getLockStaleInfoAndPhase(jobID string) (isStale bool, s
 
 // GetActiveJobsForOwner returns the count and list of active jobs for a specific owner
 func (cs *ConsulStorage) GetActiveJobsForOwner(owner string) ([]types.ActiveJobInfo, error) {
-	jobIDs, err := cs.ListJobs()
+	jobIDs, err := cs.activeJobIDs(&owner)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list jobs: %w", err)
+		return nil, err
 	}
 
 	var activeJobs []types.ActiveJobInfo

@@ -3,7 +3,10 @@ package nomad
 import (
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"os/exec"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -56,42 +59,42 @@ func TestCreateAgentJobSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.TaskGroups[0].Tasks[0].Driver != "docker" {
-		t.Fatalf("driver %s", spec.TaskGroups[0].Tasks[0].Driver)
-	}
 	task := spec.TaskGroups[0].Tasks[0]
-	if task.Config["privileged"] != false {
-		t.Fatalf("privileged = %#v", task.Config["privileged"])
+	if task.Driver != "docker" {
+		t.Errorf("driver = %q, want docker", task.Driver)
 	}
-	if task.Config["image"] != "registry.example/jobforge-agent:latest" {
-		t.Fatalf("image %#v", task.Config["image"])
+	if task.Config["privileged"] != false {
+		t.Errorf("privileged = %#v, want false", task.Config["privileged"])
+	}
+	if got, want := task.Config["image"], "registry.example/jobforge-agent:latest"; got != want {
+		t.Errorf("image = %#v, want %q", got, want)
 	}
 	encoded, _ := json.Marshal(task.Config)
 	if strings.Contains(string(encoded), "docker.sock") || strings.Contains(string(encoded), "privileged\":true") {
-		t.Fatalf("agent container is not unprivileged: %s", encoded)
+		t.Errorf("task config = %s, want no docker socket and no privileged mode", encoded)
 	}
-	if task.Vault == nil || len(task.Vault.Policies) != 2 || task.Vault.Policies[0] != "nomad-agent" || task.Vault.Policies[1] != "nomad-build-service" {
-		t.Fatalf("policies %#v", task.Vault)
+	if task.Vault == nil {
+		t.Error("task has no Vault block")
+	} else if got, want := task.Vault.Policies, []string{"nomad-agent", "nomad-build-service"}; !slices.Equal(got, want) {
+		t.Errorf("Vault policies = %q, want %q", got, want)
 	}
-	if task.Env["OUTPUT_PROVIDER"] != "github" || task.Env["REPO_OWNER"] != "example" || task.Env["REPO_NAME"] != "service" {
-		t.Fatalf("env %#v", task.Env)
-	}
-	if task.Env["OPEN_PR"] != "true" || task.Env["SR_MAX_ITERATIONS"] != "2" {
-		t.Fatalf("defaults missing from env: %#v", task.Env)
-	}
-	// sourced-review looks for catalog/catalog.yaml below this directory.
-	if task.Env["SR_CATALOG"] != "/opt/sourced-review" {
-		t.Errorf("SR_CATALOG = %q", task.Env["SR_CATALOG"])
-	}
-	if task.Env["FOLLOWUP_DOCKERFILE"] != "Dockerfile" || task.Env["AGENT_MODEL"] != "anthropic/claude-sonnet-4-5" {
-		t.Fatalf("follow-up or model env missing: %#v", task.Env)
-	}
-	wantTask := base64.StdEncoding.EncodeToString([]byte("Add a health endpoint."))
-	if task.Env["TASK_B64"] != wantTask {
-		t.Errorf("TASK_B64 = %q, want %q", task.Env["TASK_B64"], wantTask)
-	}
-	if task.Env["STEP_TIMEOUT"] != "1200" || task.Env["AGENT_TIMEOUT"] != "3600" {
-		t.Errorf("STEP_TIMEOUT=%q AGENT_TIMEOUT=%q, want 1200 and 3600", task.Env["STEP_TIMEOUT"], task.Env["AGENT_TIMEOUT"])
+	for name, want := range map[string]string{
+		"OUTPUT_PROVIDER":   "github",
+		"REPO_OWNER":        "example",
+		"REPO_NAME":         "service",
+		"OPEN_PR":           "true",
+		"SR_MAX_ITERATIONS": "2",
+		// sourced-review looks for catalog/catalog.yaml below this directory.
+		"SR_CATALOG":          "/opt/sourced-review",
+		"FOLLOWUP_DOCKERFILE": "Dockerfile",
+		"AGENT_MODEL":         "anthropic/claude-sonnet-4-5",
+		"TASK_B64":            base64.StdEncoding.EncodeToString([]byte("Add a health endpoint.")),
+		"STEP_TIMEOUT":        "1200",
+		"AGENT_TIMEOUT":       "3600",
+	} {
+		if got := task.Env[name]; got != want {
+			t.Errorf("env %s = %q, want %q", name, got, want)
+		}
 	}
 	group := spec.TaskGroups[0]
 	if group.RestartPolicy == nil || group.RestartPolicy.Attempts == nil || *group.RestartPolicy.Attempts != 0 {
@@ -107,16 +110,17 @@ func TestCreateAgentJobSpec(t *testing.T) {
 		if tmpl.DestPath != nil && *tmpl.DestPath == "local/agent-runner.sh" {
 			script = *tmpl.EmbeddedTmpl
 			if tmpl.LeftDelim == nil || *tmpl.LeftDelim == "{{" {
-				t.Fatal("runner template must not use consul-template delimiters")
+				t.Error("runner template must not use consul-template delimiters")
 			}
 		}
-		if tmpl.DestPath != nil && *tmpl.DestPath == "/secrets/git-creds" {
+		if tmpl.DestPath != nil && strings.HasPrefix(*tmpl.DestPath, "secrets/") {
+			// Nomad writes the file as root and the agent image runs as uid
+			// 1000, so the values must reach the task as environment variables.
+			if tmpl.Perms == nil || *tmpl.Perms != "0400" || tmpl.Envvars == nil || !*tmpl.Envvars {
+				t.Errorf("template %s = %+v, want perms 0400 and env = true", *tmpl.DestPath, tmpl)
+			}
 			if tmpl.EmbeddedTmpl != nil && strings.Contains(*tmpl.EmbeddedTmpl, "GIT_TOKEN") {
 				sawGitToken = true
-			}
-			// Nomad writes the file as root; the agent image runs as uid 1000.
-			if tmpl.Perms != nil {
-				t.Errorf("git creds perms = %v, want the world-readable default", *tmpl.Perms)
 			}
 		}
 	}
@@ -124,7 +128,7 @@ func TestCreateAgentJobSpec(t *testing.T) {
 		t.Fatal("runner script was not embedded")
 	}
 	if strings.Contains(script, "[%") || strings.Contains(script, "%]") {
-		t.Fatal("runner script contains the Nomad template delimiter")
+		t.Error("runner script contains the Nomad template delimiter")
 	}
 	for _, needle := range []string{
 		"JOBFORGE_RESULT",
@@ -141,23 +145,26 @@ func TestCreateAgentJobSpec(t *testing.T) {
 		"application/vnd.github+json",
 	} {
 		if !strings.Contains(script, needle) {
-			t.Fatalf("runner script missing %q", needle)
+			t.Errorf("runner script missing %q", needle)
 		}
 	}
 	if !sawGitToken {
-		t.Fatal("git credential template was not rendered")
+		t.Error("git credential template was not rendered")
 	}
 }
 
 func TestGitCredentialsTemplateOmitsAbsentFields(t *testing.T) {
-	render := func(fields map[string]any) string {
+	render := func(tmplText string, fields map[string]any) string {
 		t.Helper()
 		secret := func(string) map[string]any {
 			return map[string]any{"Data": map[string]any{"data": fields}}
 		}
 		// consul-template resolves .Data on a struct; a map behaves the same here.
-		tmpl, err := template.New("creds").Funcs(template.FuncMap{"secret": secret}).
-			Parse(*gitCredentialsTemplate("secret/data/git", "noop").EmbeddedTmpl)
+		toJSON := func(v any) (string, error) {
+			out, err := json.Marshal(v)
+			return string(out), err
+		}
+		tmpl, err := template.New("creds").Funcs(template.FuncMap{"secret": secret, "toJSON": toJSON}).Parse(tmplText)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,11 +174,19 @@ func TestGitCredentialsTemplateOmitsAbsentFields(t *testing.T) {
 		}
 		return strings.TrimSpace(out.String())
 	}
-	if got, want := render(map[string]any{"username": "u", "password": "p"}), "export GIT_USERNAME=\"u\"\nexport GIT_PASSWORD=\"p\""; got != want {
+	file := *gitCredentialsTemplate("secret/data/git").EmbeddedTmpl
+	if got, want := render(file, map[string]any{"username": "u", "password": "p"}), "export GIT_USERNAME=\"u\"\nexport GIT_PASSWORD=\"p\""; got != want {
 		t.Errorf("password secret rendered %q, want %q", got, want)
 	}
-	if got, want := render(map[string]any{"token": "t"}), "export GIT_TOKEN=\"t\""; got != want {
+	if got, want := render(file, map[string]any{"token": "t"}), "export GIT_TOKEN=\"t\""; got != want {
 		t.Errorf("token secret rendered %q, want %q", got, want)
+	}
+	env := *gitCredentialsEnvTemplate("secret/data/git").EmbeddedTmpl
+	if got, want := render(env, map[string]any{"username": "u", "password": `p"$`}), "GIT_USERNAME=\"u\"\nGIT_PASSWORD=\"p\\\"$\""; got != want {
+		t.Errorf("agent password secret rendered %q, want %q", got, want)
+	}
+	if got, want := render(env, map[string]any{"ssh_key": "line1\nline2"}), `GIT_SSH_KEY="line1\nline2"`; got != want {
+		t.Errorf("agent key secret rendered %q, want %q", got, want)
 	}
 }
 
@@ -194,12 +209,17 @@ func TestBuildSpecUsesGitCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, tmpl := range spec.TaskGroups[0].Tasks[0].Templates {
+		if *tmpl.DestPath == "/secrets/git-creds" && (tmpl.Perms == nil || *tmpl.Perms != "0400") {
+			t.Errorf("git credentials template = %+v, want perms 0400", tmpl)
+		}
+	}
 	script := spec.TaskGroups[0].Tasks[0].Config["args"].([]string)[1]
 	if !strings.Contains(script, "/secrets/git-creds") || !strings.Contains(script, "x-access-token") {
-		t.Fatal("build clone does not use git credentials")
+		t.Errorf("build script does not clone with git credentials:\n%s", script)
 	}
 	if !strings.Contains(script, "https://github.com/example/service.git") {
-		t.Fatal("build clone lost the repo URL")
+		t.Errorf("build script does not contain the repository URL:\n%s", script)
 	}
 }
 
@@ -211,26 +231,27 @@ func TestParseAgentResultAndPhase(t *testing.T) {
 		`[main/stdout] JOBFORGE_RESULT {"branch":"agent/jobforge-abc","pr_url":"https://github.com/example/service/pull/4","verdict":"Ready","iterations":2,"findings_count":3,"status":"succeeded","dockerfile_present":true}`,
 		`[main/stdout] JOBFORGE_RESULT {"branch":"agent/jobforge-abc","pr_url":"https://github.com/example/service/pull/4","verdict":"Ready","iterations":2,"findings_count":1,"status":"succeeded","dockerfile_present":false}`,
 	}
-	if parseAgentPhaseFromLogs(logs) != types.StatusReviewing {
-		t.Fatal("expected the last phase marker")
+	if got := parseAgentPhaseFromLogs(logs); got != types.StatusReviewing {
+		t.Errorf("parseAgentPhaseFromLogs() = %q, want the last phase %q", got, types.StatusReviewing)
 	}
 	result, err := parseAgentResultFromLogs(logs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.Branch != "agent/jobforge-abc" || result.Iterations != 2 || result.FindingsCount != 1 || result.PRURL == "" {
-		t.Fatalf("result %+v", result)
+	want := types.AgentResult{
+		Branch: "agent/jobforge-abc", PRURL: "https://github.com/example/service/pull/4", Verdict: "Ready",
+		Iterations: 2, FindingsCount: 1, Status: "succeeded",
 	}
-	if result.DockerfilePresent {
-		t.Fatal("expected the last result line to win")
+	if result == nil || *result != want {
+		t.Errorf("parseAgentResultFromLogs() = %+v, want the last result line %+v", result, want)
 	}
 
 	if _, err := parseAgentResultFromLogs([]string{"[main/stdout] JOBFORGE_RESULT {not-json"}); err == nil {
-		t.Fatal("expected malformed result to fail")
+		t.Error("parseAgentResultFromLogs(malformed JSON) returned no error")
 	}
 	missing, err := parseAgentResultFromLogs([]string{"[main/stdout] no result"})
 	if err != nil || missing != nil {
-		t.Fatalf("missing result: %+v %v", missing, err)
+		t.Errorf("parseAgentResultFromLogs(no result line) = %+v, %v, want nil, nil", missing, err)
 	}
 }
 
@@ -244,18 +265,36 @@ func TestTruncateLogLinesKeepsHeadAndTail(t *testing.T) {
 	truncated := truncateLogLines(lines, 400)
 	joined := strings.Join(truncated, "\n")
 	if !strings.Contains(joined, "HEAD-MARKER") || !strings.Contains(joined, "TAIL-MARKER") {
-		t.Fatalf("head or tail missing: %s", joined)
+		t.Errorf("head or tail missing: %s", joined)
 	}
 	if !strings.Contains(joined, "truncated") {
-		t.Fatal("expected a truncation marker")
+		t.Errorf("no truncation marker in: %s", joined)
 	}
 	if len(joined) > 400 {
-		t.Fatalf("truncated log is still %d bytes", len(joined))
+		t.Errorf("truncated log is %d bytes, want at most 400", len(joined))
 	}
 
 	short := truncateLogLines([]string{"only"}, 1000)
 	if len(short) != 1 || short[0] != "only" {
-		t.Fatalf("short log changed: %#v", short)
+		t.Errorf("truncateLogLines(short log) = %q, want it unchanged", short)
+	}
+}
+
+func TestTruncateLogLinesAtStoredLimit(t *testing.T) {
+	line := strings.Repeat("x", 99)
+	lines := []string{"HEAD-MARKER"}
+	for i := 0; i < 2*maxStoredLogBytes/len(line); i++ {
+		lines = append(lines, line)
+	}
+	lines = append(lines, "JOBFORGE_RESULT {}")
+
+	joined := strings.Join(truncateLogLines(lines, maxStoredLogBytes), "\n")
+	// Only whole lines are kept, so each half can miss up to one line.
+	if len(joined) > maxStoredLogBytes || len(joined) < maxStoredLogBytes-2*(len(line)+1) {
+		t.Errorf("truncated log is %d bytes, want just under %d", len(joined), maxStoredLogBytes)
+	}
+	if !strings.HasPrefix(joined, "HEAD-MARKER\n") || !strings.HasSuffix(joined, "\nJOBFORGE_RESULT {}") {
+		t.Errorf("truncated log lost its first or last line")
 	}
 }
 
@@ -284,17 +323,160 @@ func TestFollowUpBuildJobConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg == nil || cfg.Kind != types.JobKindBuild || cfg.GitRef != "agent/jobforge-abc" || cfg.ImageName != "service" {
-		t.Fatalf("follow-up %+v", cfg)
+		t.Errorf("follow-up = %+v, want a build of service from agent/jobforge-abc", cfg)
 	}
 	parent.AgentResult.Status = types.AgentStatusChangesRequired
 	if cfg, err = FollowUpBuildJobConfig(parent); err != nil || cfg != nil {
-		t.Fatalf("expected skip when the review requires changes, cfg=%+v err=%v", cfg, err)
+		t.Errorf("expected skip when the review requires changes, cfg=%+v err=%v", cfg, err)
 	}
 	parent.AgentResult.Status = "succeeded"
 	parent.AgentResult.DockerfilePresent = false
 	cfg, err = FollowUpBuildJobConfig(parent)
 	if err != nil || cfg != nil {
-		t.Fatalf("expected skip when dockerfile is absent, cfg=%+v err=%v", cfg, err)
+		t.Errorf("expected skip when dockerfile is absent, cfg=%+v err=%v", cfg, err)
+	}
+}
+
+func followUpParent() *types.Job {
+	return &types.Job{
+		Config: types.JobConfig{
+			Kind:                    types.JobKindAgent,
+			Owner:                   "factory",
+			RepoURL:                 "https://github.com/example/service.git",
+			GitRef:                  "main",
+			RegistryCredentialsPath: "secret/data/registry",
+			WebhookURL:              "https://hooks.example/jobforge",
+			WebhookSecret:           "hmac-key",
+			WebhookOnSuccess:        true,
+			WebhookOnFailure:        true,
+			WebhookHeaders:          map[string]string{"X-Team": "factory"},
+			Agent:                   &types.AgentConfig{FollowUpBuild: &types.FollowUpBuildConfig{Enabled: true}},
+		},
+		AgentResult: &types.AgentResult{Branch: "agent/jobforge-abc", DockerfilePresent: true},
+	}
+}
+
+func TestFollowUpBuildJobConfigSkips(t *testing.T) {
+	if cfg, err := FollowUpBuildJobConfig(followUpParent()); err != nil || cfg == nil {
+		t.Fatalf("FollowUpBuildJobConfig(unchanged parent) = %+v, %v, want a config", cfg, err)
+	}
+	if cfg, err := FollowUpBuildJobConfig(nil); err != nil || cfg != nil {
+		t.Errorf("FollowUpBuildJobConfig(nil) = %+v, %v, want nil, nil", cfg, err)
+	}
+	for name, change := range map[string]func(*types.Job){
+		"build_job":     func(j *types.Job) { j.Config.Kind = types.JobKindBuild },
+		"no_agent":      func(j *types.Job) { j.Config.Agent = nil },
+		"not_requested": func(j *types.Job) { j.Config.Agent.FollowUpBuild = nil },
+		"disabled":      func(j *types.Job) { j.Config.Agent.FollowUpBuild.Enabled = false },
+		"no_result":     func(j *types.Job) { j.AgentResult = nil },
+		"no_branch":     func(j *types.Job) { j.AgentResult.Branch = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent := followUpParent()
+			change(parent)
+			if cfg, err := FollowUpBuildJobConfig(parent); err != nil || cfg != nil {
+				t.Errorf("FollowUpBuildJobConfig(%s) = %+v, %v, want nil, nil", name, cfg, err)
+			}
+		})
+	}
+}
+
+func TestFollowUpBuildJobConfigCopiesParentSettings(t *testing.T) {
+	parent := followUpParent()
+	timeout := types.FlexibleDuration(25 * time.Minute)
+	parent.Config.Agent.FollowUpBuild.BuildTimeout = &timeout
+	cfg, err := FollowUpBuildJobConfig(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg == nil {
+		t.Fatal("FollowUpBuildJobConfig returned no config")
+	}
+	if cfg.WebhookURL != parent.Config.WebhookURL || cfg.WebhookSecret != parent.Config.WebhookSecret ||
+		!maps.Equal(cfg.WebhookHeaders, parent.Config.WebhookHeaders) {
+		t.Errorf("webhook = %q %q %v, want the parent's %q %q %v", cfg.WebhookURL, cfg.WebhookSecret, cfg.WebhookHeaders,
+			parent.Config.WebhookURL, parent.Config.WebhookSecret, parent.Config.WebhookHeaders)
+	}
+	if !cfg.WebhookOnSuccess || !cfg.WebhookOnFailure {
+		t.Errorf("webhook_on_success = %t, webhook_on_failure = %t, want both true", cfg.WebhookOnSuccess, cfg.WebhookOnFailure)
+	}
+	if cfg.RegistryCredentialsPath != "secret/data/registry" {
+		t.Errorf("registry credentials path = %q, want the parent's secret/data/registry", cfg.RegistryCredentialsPath)
+	}
+	if cfg.BuildTimeout == nil || *cfg.BuildTimeout != 25*time.Minute {
+		t.Errorf("build timeout = %v, want 25m", cfg.BuildTimeout)
+	}
+
+	parent.Config.WebhookOnFailure = false
+	parent.Config.Agent.FollowUpBuild.RegistryCredentialsPath = "secret/data/follow-up"
+	parent.Config.Agent.FollowUpBuild.BuildTimeout = nil
+	cfg, err = FollowUpBuildJobConfig(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.WebhookOnSuccess || cfg.WebhookOnFailure {
+		t.Errorf("webhook_on_success = %t, webhook_on_failure = %t, want true and false", cfg.WebhookOnSuccess, cfg.WebhookOnFailure)
+	}
+	if cfg.RegistryCredentialsPath != "secret/data/follow-up" {
+		t.Errorf("registry credentials path = %q, want the follow-up's own secret/data/follow-up", cfg.RegistryCredentialsPath)
+	}
+	if cfg.BuildTimeout != nil {
+		t.Errorf("build timeout = %v, want nil when unset", *cfg.BuildTimeout)
+	}
+}
+
+func TestFollowUpBuildConfigCoversJobConfig(t *testing.T) {
+	timeout := types.FlexibleDuration(time.Minute)
+	parent := followUpParent()
+	parent.Config.Agent.FollowUpBuild = &types.FollowUpBuildConfig{
+		Enabled:                 true,
+		DockerfilePath:          "build/Dockerfile",
+		DockerfileContext:       "build",
+		ImageName:               "service",
+		ImageTags:               []string{"v1"},
+		RegistryURL:             "registry.example/service",
+		RegistryCredentialsPath: "secret/data/follow-up",
+		Test:                    &types.TestConfig{EntryPoint: true},
+		BuildTimeout:            &timeout,
+	}
+	cfg, err := FollowUpBuildJobConfig(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	follow, got := reflect.ValueOf(*parent.Config.Agent.FollowUpBuild), reflect.ValueOf(*cfg)
+	covered := map[string]bool{}
+	for i := 0; i < follow.NumField(); i++ {
+		name := follow.Type().Field(i).Name
+		if name == "Enabled" {
+			continue
+		}
+		covered[name] = true
+		if follow.Field(i).IsZero() {
+			t.Errorf("FollowUpBuildConfig.%s is not set in this test", name)
+		}
+		want := follow.Field(i).Interface()
+		if name == "BuildTimeout" {
+			buildTimeout := timeout.Std() // JobConfig uses another duration type
+			want = &buildTimeout
+		}
+		if field := got.FieldByName(name); !field.IsValid() || !reflect.DeepEqual(field.Interface(), want) {
+			t.Errorf("follow-up build %s = %v, want %v", name, field, want)
+		}
+	}
+
+	// Fields that a follow-up build takes from the parent job or its result.
+	for _, name := range []string{"Kind", "Owner", "RepoURL", "GitRef", "GitCredentialsPath",
+		"WebhookURL", "WebhookSecret", "WebhookOnSuccess", "WebhookOnFailure", "WebhookHeaders"} {
+		covered[name] = true
+	}
+	// Fields that follow_up_build does not offer.
+	for _, name := range []string{"ResourceLimits", "ClearCache", "DeployDir", "Agent", "Review", "Output"} {
+		covered[name] = true
+	}
+	for i := 0; i < got.NumField(); i++ {
+		if name := got.Type().Field(i).Name; !covered[name] {
+			t.Errorf("JobConfig.%s is new: add it to FollowUpBuildConfig and FollowUpBuildJobConfig, or list it here", name)
+		}
 	}
 }
 
@@ -327,30 +509,35 @@ func TestInvalidAgentCPUUsesDefault(t *testing.T) {
 	}
 	res := spec.TaskGroups[0].Tasks[0].Resources
 	if res == nil || res.CPU == nil || *res.CPU != 2000 || res.MemoryMB == nil || *res.MemoryMB != 512 || res.DiskMB == nil || *res.DiskMB != 100 {
-		t.Fatalf("resources = %#v, want cpu 2000, memory 512, disk 100", res)
+		t.Errorf("resources = %#v, want cpu 2000, memory 512, disk 100", res)
 	}
 }
 
 func TestGenerateAgentLockKey(t *testing.T) {
 	key := GenerateAgentLockKey("https://github.com/example/service.git", "feature/one")
-	if key != "agent-github-com-example-service-feature-one" {
-		t.Fatalf("lock key %s", key)
+	if want := "agent-github-com-example-service-feature-one"; key != want {
+		t.Errorf("lock key = %s, want %s", key, want)
 	}
 	withCreds := GenerateAgentLockKey("https://user:s3cret@github.com/example/service.git", "feature/one")
 	if withCreds != key {
-		t.Fatalf("credential URL lock key %s, want %s", withCreds, key)
+		t.Errorf("credential URL lock key %s, want %s", withCreds, key)
 	}
 	if strings.Contains(withCreds, "s3cret") {
-		t.Fatalf("lock key contains a credential: %s", withCreds)
+		t.Errorf("lock key contains a credential: %s", withCreds)
 	}
 	other := GenerateAgentLockKey("https://github.com/example/service.git", "main")
 	if key == other {
-		t.Fatal("different refs must not share a lock key")
+		t.Errorf("refs feature/one and main share the lock key %s", key)
 	}
 }
 
 func TestAgentRunnerScriptParses(t *testing.T) {
-	cmd := exec.Command("bash", "-n", "scripts/agent-runner.sh")
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	cmd := exec.Command(bash, "-n")
+	cmd.Stdin = strings.NewReader(agentRunnerScript)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("bash -n: %v\n%s", err, out)
