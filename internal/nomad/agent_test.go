@@ -530,7 +530,12 @@ func TestGenerateAgentLockKey(t *testing.T) {
 }
 
 func TestAgentRunnerScriptParses(t *testing.T) {
-	cmd := exec.Command("bash", "-n", "scripts/agent-runner.sh")
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	cmd := exec.Command(bash, "-n")
+	cmd.Stdin = strings.NewReader(agentRunnerScript)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("bash -n: %v\n%s", err, out)
