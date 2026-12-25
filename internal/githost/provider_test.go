@@ -66,17 +66,17 @@ func TestCreatePullRequestGitHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Method != "POST" {
-		t.Fatalf("method %s", req.Method)
+	if want := "POST"; req.Method != want {
+		t.Errorf("CreatePullRequest(github, \"\") method = %q, want %q", req.Method, want)
 	}
-	if req.URL != "https://api.github.com/repos/example/service/pulls" {
-		t.Fatalf("url %s", req.URL)
+	if want := "https://api.github.com/repos/example/service/pulls"; req.URL != want {
+		t.Errorf("CreatePullRequest(github, \"\") url = %q, want %q", req.URL, want)
 	}
-	if req.Headers["Authorization"] != "Bearer gh-token" {
-		t.Fatalf("auth %s", req.Headers["Authorization"])
+	if got, want := req.Headers["Authorization"], "Bearer gh-token"; got != want {
+		t.Errorf("CreatePullRequest(github, \"\") Authorization = %q, want %q", got, want)
 	}
-	if req.Headers["Accept"] != "application/vnd.github+json" {
-		t.Fatalf("accept %s", req.Headers["Accept"])
+	if got, want := req.Headers["Accept"], "application/vnd.github+json"; got != want {
+		t.Errorf("CreatePullRequest(github, \"\") Accept = %q, want %q", got, want)
 	}
 	assertBodyField(t, req.Body, "head", "agent/jobforge-abc")
 	assertBodyField(t, req.Body, "base", "main")
@@ -89,7 +89,8 @@ func TestCreatePullRequestGitea(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := CreatePullRequest(ProviderGitea, "https://gitea.example.com/api/v1/", "tea-token", repo, PullRequest{
+	apiURL := "https://gitea.example.com/api/v1/"
+	req, err := CreatePullRequest(ProviderGitea, apiURL, "tea-token", repo, PullRequest{
 		Title: "jobforge: add health",
 		Body:  "body",
 		Head:  "agent/jobforge-abc",
@@ -98,11 +99,11 @@ func TestCreatePullRequestGitea(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.URL != "https://gitea.example.com/api/v1/repos/example/service/pulls" {
-		t.Fatalf("url %s", req.URL)
+	if want := "https://gitea.example.com/api/v1/repos/example/service/pulls"; req.URL != want {
+		t.Errorf("CreatePullRequest(gitea, %q) url = %q, want %q", apiURL, req.URL, want)
 	}
-	if req.Headers["Authorization"] != "token tea-token" {
-		t.Errorf("auth = %s, want %q", req.Headers["Authorization"], "token tea-token")
+	if got, want := req.Headers["Authorization"], "token tea-token"; got != want {
+		t.Errorf("CreatePullRequest(gitea, %q) Authorization = %q, want %q", apiURL, got, want)
 	}
 	assertBodyField(t, req.Body, "head", "agent/jobforge-abc")
 	assertBodyField(t, req.Body, "base", "main")
