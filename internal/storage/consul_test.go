@@ -40,7 +40,11 @@ type fakeConsul struct {
 func (f *fakeConsul) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	reply := func(v any) {
+		if err := json.NewEncoder(w).Encode(v); err != nil {
+			f.t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
+		}
+	}
 	if r.URL.Path == "/v1/session/create" {
 		f.sessions++
 		reply(map[string]string{"ID": fmt.Sprintf("session-%d", f.sessions)})
