@@ -1251,7 +1251,9 @@ func reportTestFailure(c *client.Client, jobID, message string, exitCode int) er
 		ExitCode: exitCode,
 		Stderr:   message,
 	}
-	c.ReportTestResult(result)
+	if _, err := c.ReportTestResult(result); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to report test failure to the server: %v\n", err)
+	}
 	return fmt.Errorf("%s", message)
 }
 
