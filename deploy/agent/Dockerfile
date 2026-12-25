@@ -19,35 +19,47 @@
 # final image. Headless flags used by the runner are
 # `opencode run --standalone --auto` (see https://opencode.ai/docs/cli/commands).
 
+# Everything below is pinned, so a rebuild changes only what you raise here:
+# the versions, the Debian snapshot and the base image digests. Raise them to
+# pick up security fixes, for example when the Trivy scan fails.
 ARG OPENCODE_VERSION=2.6.7
 ARG TEA_VERSION=0.16.0
+ARG GH_VERSION=2.108.0
+ARG DEBIAN_SNAPSHOT=20261224T000000Z
 
 # Gitea tea CLI, built from source: the release binaries use an older Go and
 # golang.org/x/net with known vulnerabilities. The runner does not use tea.
-FROM golang:1.27.5-trixie AS tea
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS tea
 ARG TEA_VERSION
 RUN git clone --depth 1 --branch "v${TEA_VERSION}" https://gitea.com/gitea/tea.git /src
 WORKDIR /src
-RUN go get golang.org/x/net@latest golang.org/x/crypto@latest \
+RUN go get golang.org/x/net@v0.65.0 golang.org/x/crypto@v0.62.0 \
     && go mod tidy \
     && CGO_ENABLED=0 go build -trimpath \
         -ldflags "-s -w -X gitea.dev/tea/modules/version.Version=${TEA_VERSION}" \
         -o /tea .
 
-FROM node:26-trixie-slim AS opencode
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS opencode
 ARG OPENCODE_VERSION
 RUN npm install --global "@opencode/cli@${OPENCODE_VERSION}" \
     && cp "$(readlink -f "$(command -v opencode)")" /opencode
 
-FROM python:3.15-slim-trixie
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
+ARG GH_VERSION
+ARG DEBIAN_SNAPSHOT
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# apt-get upgrade picks up security fixes not yet in the base image.
-RUN apt-get update && apt-get upgrade -y \
+# The Debian snapshot fixes every apt package version. apt-get upgrade picks up
+# the security fixes in it that are not yet in the base image. A snapshot's
+# release files expire, so their date is not checked; signatures still are.
+RUN sed -Ei "s|^URIs: http://deb.debian.org/(.+)$|URIs: http://snapshot.debian.org/archive/\1/${DEBIAN_SNAPSHOT}|" \
+        /etc/apt/sources.list.d/debian.sources \
+    && echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99snapshot \
+    && apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
         bash \
         ca-certificates \
@@ -58,14 +70,15 @@ RUN apt-get update && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
 # GitHub CLI. The runner opens pull requests with curl; gh is available for debugging.
-RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-        -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-        > /etc/apt/sources.list.d/github-cli.list \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends gh \
-    && rm -rf /var/lib/apt/lists/*
+# It comes from the release page because GitHub's apt repository only lists the
+# latest version.
+RUN deb="gh_${GH_VERSION}_linux_$(dpkg --print-architecture).deb" \
+    && cd /tmp \
+    && curl -fsSLO "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${deb}" \
+    && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_checksums.txt" \
+        | grep " ${deb}\$" | sha256sum -c - \
+    && dpkg -i "$deb" \
+    && rm "$deb"
 
 COPY --from=tea /tea /usr/local/bin/tea
 COPY --from=opencode /opencode /usr/local/bin/opencode
@@ -76,7 +89,7 @@ COPY --from=opencode /opencode /usr/local/bin/opencode
 ENV UV_BREAK_SYSTEM_PACKAGES=1
 ARG SOURCED_REVIEW_DIR=sourced-review
 COPY ${SOURCED_REVIEW_DIR} /opt/sourced-review
-RUN --mount=from=ghcr.io/astral-sh/uv:0.14.0,source=/uv,target=/usr/local/bin/uv \
+RUN --mount=from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f,source=/uv,target=/usr/local/bin/uv \
     uv pip install --system --no-cache -e /opt/sourced-review \
     && test -f /opt/sourced-review/catalog/catalog.yaml
 
