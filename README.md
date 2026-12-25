@@ -1571,6 +1571,14 @@ export CONSUL_HTTP_ADDR="10.0.1.12:8500"
 go test -v ./test/integration -run TestConsulDiscoveryAndBuildWorkflow -timeout 15m
 ```
 
+**Run the agent job test:**
+
+`TestAgentWorkflow` is skipped unless `AGENT_TEST_CONFIG` names a `kind: agent` job file, such as an edited copy of [examples/agent-job.yaml](examples/agent-job.yaml). The job pushes a branch and can open a pull request, so use a repository that may receive them. Give an absolute path, and a `-timeout` above `agent.timeout`.
+
+```bash
+AGENT_TEST_CONFIG=/path/to/agent-job.yaml go test -v ./test/integration -run TestAgentWorkflow -timeout 130m
+```
+
 **Test Output:**
 
 The test automatically creates a `test_results/` directory with:
