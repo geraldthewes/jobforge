@@ -29,44 +29,50 @@ func TestValidateBuildJobStillRequiresImageFields(t *testing.T) {
 }
 
 func TestValidateAgentJob(t *testing.T) {
-	cfg := validAgentConfig()
-	if err := validateJobConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Agent.CLI != "opencode" {
-		t.Fatalf("cli default %s", cfg.Agent.CLI)
-	}
-	if cfg.Output.BranchPrefix != "agent/" || cfg.Output.APIURL != "https://api.github.com" {
-		t.Fatalf("defaults were not applied: %+v", cfg.Output)
-	}
-	if cfg.Review.MaxIterations != 2 || cfg.Review.OnInsufficientEvidence != "fail" {
-		t.Fatalf("review defaults %+v", cfg.Review)
-	}
-
-	missingImage := validAgentConfig()
-	missingImage.Agent.Image = ""
-	if err := validateJobConfig(missingImage); err == nil {
-		t.Fatal("expected image to be required")
-	}
-
-	bothTasks := validAgentConfig()
-	bothTasks.Agent.TaskPath = "TASK.md"
-	if err := validateJobConfig(bothTasks); err == nil {
-		t.Fatal("expected task and task_path to be exclusive")
-	}
-
-	gitea := validAgentConfig()
-	gitea.Output.Provider = "gitea"
-	gitea.Output.APIURL = ""
-	if err := validateJobConfig(gitea); err == nil || !strings.Contains(err.Error(), "api_url") {
-		t.Fatalf("expected gitea api_url error, got %v", err)
-	}
-
-	secrets := validAgentConfig()
-	secrets.Agent.VaultPolicies = nil
-	if err := validateJobConfig(secrets); err == nil || !strings.Contains(err.Error(), "vault_policies") {
-		t.Fatalf("expected vault policy error, got %v", err)
-	}
+	t.Run("defaults applied", func(t *testing.T) {
+		cfg := validAgentConfig()
+		if err := validateJobConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Agent.CLI != "opencode" {
+			t.Errorf("cli default %s", cfg.Agent.CLI)
+		}
+		if cfg.Output.BranchPrefix != "agent/" || cfg.Output.APIURL != "https://api.github.com" {
+			t.Errorf("defaults were not applied: %+v", cfg.Output)
+		}
+		if cfg.Review.MaxIterations != 2 || cfg.Review.OnInsufficientEvidence != "fail" {
+			t.Errorf("review defaults %+v", cfg.Review)
+		}
+	})
+	t.Run("missing image rejected", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Agent.Image = ""
+		if err := validateJobConfig(cfg); err == nil || !strings.Contains(err.Error(), "agent.image") {
+			t.Errorf("expected agent.image error, got %v", err)
+		}
+	})
+	t.Run("task and task_path exclusive", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Agent.TaskPath = "TASK.md"
+		if err := validateJobConfig(cfg); err == nil || !strings.Contains(err.Error(), "agent.task_path") {
+			t.Errorf("expected agent.task_path error, got %v", err)
+		}
+	})
+	t.Run("gitea requires api_url", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Output.Provider = "gitea"
+		cfg.Output.APIURL = ""
+		if err := validateJobConfig(cfg); err == nil || !strings.Contains(err.Error(), "api_url") {
+			t.Errorf("expected gitea api_url error, got %v", err)
+		}
+	})
+	t.Run("vault_policies required", func(t *testing.T) {
+		cfg := validAgentConfig()
+		cfg.Agent.VaultPolicies = nil
+		if err := validateJobConfig(cfg); err == nil || !strings.Contains(err.Error(), "vault_policies") {
+			t.Errorf("expected vault policy error, got %v", err)
+		}
+	})
 }
 
 func TestValidateAgentJobRejects(t *testing.T) {
