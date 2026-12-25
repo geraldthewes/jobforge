@@ -1561,6 +1561,8 @@ The project includes comprehensive integration tests that:
 - Consul accessible for service discovery
 - Registry accessible at `registry.cluster:5000`
 
+When the service is not in Consul, the tests are skipped and the run still passes. Use `-v` and check for `SKIP` lines before you read a pass as a tested service.
+
 **Run the full integration test:**
 
 ```bash

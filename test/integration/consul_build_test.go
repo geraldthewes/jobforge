@@ -1,3 +1,9 @@
+// Package integration tests the deployed service on a live cluster.
+//
+// A test that cannot find the service in Consul is skipped, which means "no
+// cluster available". The run still exits 0, so a pass proves nothing about the
+// service unless the tests really ran: use go test -v and check for SKIP lines
+// that say "not reachable via Consul".
 package integration
 
 import (
