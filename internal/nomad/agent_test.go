@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -58,42 +59,42 @@ func TestCreateAgentJobSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.TaskGroups[0].Tasks[0].Driver != "docker" {
-		t.Fatalf("driver %s", spec.TaskGroups[0].Tasks[0].Driver)
-	}
 	task := spec.TaskGroups[0].Tasks[0]
-	if task.Config["privileged"] != false {
-		t.Fatalf("privileged = %#v", task.Config["privileged"])
+	if task.Driver != "docker" {
+		t.Errorf("driver = %q, want docker", task.Driver)
 	}
-	if task.Config["image"] != "registry.example/jobforge-agent:latest" {
-		t.Fatalf("image %#v", task.Config["image"])
+	if task.Config["privileged"] != false {
+		t.Errorf("privileged = %#v, want false", task.Config["privileged"])
+	}
+	if got, want := task.Config["image"], "registry.example/jobforge-agent:latest"; got != want {
+		t.Errorf("image = %#v, want %q", got, want)
 	}
 	encoded, _ := json.Marshal(task.Config)
 	if strings.Contains(string(encoded), "docker.sock") || strings.Contains(string(encoded), "privileged\":true") {
-		t.Fatalf("agent container is not unprivileged: %s", encoded)
+		t.Errorf("task config = %s, want no docker socket and no privileged mode", encoded)
 	}
-	if task.Vault == nil || len(task.Vault.Policies) != 2 || task.Vault.Policies[0] != "nomad-agent" || task.Vault.Policies[1] != "nomad-build-service" {
-		t.Fatalf("policies %#v", task.Vault)
+	if task.Vault == nil {
+		t.Error("task has no Vault block")
+	} else if got, want := task.Vault.Policies, []string{"nomad-agent", "nomad-build-service"}; !slices.Equal(got, want) {
+		t.Errorf("Vault policies = %q, want %q", got, want)
 	}
-	if task.Env["OUTPUT_PROVIDER"] != "github" || task.Env["REPO_OWNER"] != "example" || task.Env["REPO_NAME"] != "service" {
-		t.Fatalf("env %#v", task.Env)
-	}
-	if task.Env["OPEN_PR"] != "true" || task.Env["SR_MAX_ITERATIONS"] != "2" {
-		t.Fatalf("defaults missing from env: %#v", task.Env)
-	}
-	// sourced-review looks for catalog/catalog.yaml below this directory.
-	if task.Env["SR_CATALOG"] != "/opt/sourced-review" {
-		t.Errorf("SR_CATALOG = %q", task.Env["SR_CATALOG"])
-	}
-	if task.Env["FOLLOWUP_DOCKERFILE"] != "Dockerfile" || task.Env["AGENT_MODEL"] != "anthropic/claude-sonnet-4-5" {
-		t.Fatalf("follow-up or model env missing: %#v", task.Env)
-	}
-	wantTask := base64.StdEncoding.EncodeToString([]byte("Add a health endpoint."))
-	if task.Env["TASK_B64"] != wantTask {
-		t.Errorf("TASK_B64 = %q, want %q", task.Env["TASK_B64"], wantTask)
-	}
-	if task.Env["STEP_TIMEOUT"] != "1200" || task.Env["AGENT_TIMEOUT"] != "3600" {
-		t.Errorf("STEP_TIMEOUT=%q AGENT_TIMEOUT=%q, want 1200 and 3600", task.Env["STEP_TIMEOUT"], task.Env["AGENT_TIMEOUT"])
+	for name, want := range map[string]string{
+		"OUTPUT_PROVIDER":   "github",
+		"REPO_OWNER":        "example",
+		"REPO_NAME":         "service",
+		"OPEN_PR":           "true",
+		"SR_MAX_ITERATIONS": "2",
+		// sourced-review looks for catalog/catalog.yaml below this directory.
+		"SR_CATALOG":          "/opt/sourced-review",
+		"FOLLOWUP_DOCKERFILE": "Dockerfile",
+		"AGENT_MODEL":         "anthropic/claude-sonnet-4-5",
+		"TASK_B64":            base64.StdEncoding.EncodeToString([]byte("Add a health endpoint.")),
+		"STEP_TIMEOUT":        "1200",
+		"AGENT_TIMEOUT":       "3600",
+	} {
+		if got := task.Env[name]; got != want {
+			t.Errorf("env %s = %q, want %q", name, got, want)
+		}
 	}
 	group := spec.TaskGroups[0]
 	if group.RestartPolicy == nil || group.RestartPolicy.Attempts == nil || *group.RestartPolicy.Attempts != 0 {
@@ -109,7 +110,7 @@ func TestCreateAgentJobSpec(t *testing.T) {
 		if tmpl.DestPath != nil && *tmpl.DestPath == "local/agent-runner.sh" {
 			script = *tmpl.EmbeddedTmpl
 			if tmpl.LeftDelim == nil || *tmpl.LeftDelim == "{{" {
-				t.Fatal("runner template must not use consul-template delimiters")
+				t.Error("runner template must not use consul-template delimiters")
 			}
 		}
 		if tmpl.DestPath != nil && strings.HasPrefix(*tmpl.DestPath, "secrets/") {
@@ -127,7 +128,7 @@ func TestCreateAgentJobSpec(t *testing.T) {
 		t.Fatal("runner script was not embedded")
 	}
 	if strings.Contains(script, "[%") || strings.Contains(script, "%]") {
-		t.Fatal("runner script contains the Nomad template delimiter")
+		t.Error("runner script contains the Nomad template delimiter")
 	}
 	for _, needle := range []string{
 		"JOBFORGE_RESULT",
@@ -144,11 +145,11 @@ func TestCreateAgentJobSpec(t *testing.T) {
 		"application/vnd.github+json",
 	} {
 		if !strings.Contains(script, needle) {
-			t.Fatalf("runner script missing %q", needle)
+			t.Errorf("runner script missing %q", needle)
 		}
 	}
 	if !sawGitToken {
-		t.Fatal("git credential template was not rendered")
+		t.Error("git credential template was not rendered")
 	}
 }
 
