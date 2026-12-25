@@ -124,7 +124,9 @@ func TestRunningAgentLogHeadIsReadOnce(t *testing.T) {
 		default:
 			reply = map[string]string{"ID": "job", "Status": "running"}
 		}
-		_ = json.NewEncoder(w).Encode(reply)
+		if err := json.NewEncoder(w).Encode(reply); err != nil {
+			t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
+		}
 	}))
 	defer ts.Close()
 	cfg := &config.Config{Nomad: config.NomadConfig{Address: ts.URL, Region: "global", Namespace: "default"}}
