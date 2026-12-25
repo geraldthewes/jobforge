@@ -162,7 +162,7 @@ Direct HTTP/JSON endpoints:
 - `POST /json/prune-storage` - Submit storage prune job
 - `POST /json/cleanup-buildah-cache` - Fix corrupted buildah storage
 
-### 3. Health & Monitoring
+### 4. Health & Monitoring
 
 - `GET /health` - Service health check (on SERVER_PORT, default 8080)
 - `GET /ready` - Readiness probe (on SERVER_PORT, default 8080)
