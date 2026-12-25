@@ -865,7 +865,7 @@ Commands:
   submit-job <json>     Submit a new build job (JSON from arg or stdin)
   get-status <job-id>   Get status of a job
   get-logs [options] <job-id>  Get logs for a job
-                        Options: --phase <phase>  Filter logs by phase (build, test, publish)
+                        Options: --phase <phase>  Filter logs by phase (build, test, publish, agent)
   kill-job <job-id>     Kill a running job
   cleanup <job-id>      Clean up resources for a job
   get-history [limit] [offset]  Get job history (optional limit, optional offset)
@@ -933,11 +933,13 @@ jobforge get-logs abc123-def456-789
 jobforge get-logs --phase build abc123-def456-789
 jobforge get-logs --phase test abc123-def456-789
 jobforge get-logs --phase publish abc123-def456-789
+jobforge get-logs --phase agent abc123-def456-789
 
 # Backward compatible positional syntax also works
 jobforge get-logs abc123-def456-789 build
 jobforge get-logs abc123-def456-789 test
 jobforge get-logs abc123-def456-789 publish
+jobforge get-logs abc123-def456-789 agent
 ```
 
 #### Kill a Running Job
