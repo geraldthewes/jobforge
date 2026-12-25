@@ -3,10 +3,6 @@
 # Install with `make hooks`. Skip once with `git push --no-verify`.
 set -euo pipefail
 
-# Git sets GIT_DIR and similar variables for hooks. The tests run git in temporary
-# directories, and with these set they would change this repository instead.
-unset $(git rev-parse --local-env-vars)
-
 BIN="$(go env GOPATH)/bin"
 
 # Same packages as CI; test/integration needs a deployed service.
