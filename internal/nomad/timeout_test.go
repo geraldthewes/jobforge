@@ -20,13 +20,13 @@ func TestJobDeadlineAgentTimeout(t *testing.T) {
 		},
 	}
 	if !JobExceededTimeout(job, time.Now()) {
-		t.Fatal("expected agent timeout")
+		t.Error("agent job past its timeout was not marked overdue")
 	}
 
 	recent := time.Now().Add(-5 * time.Minute)
 	job.StartedAt = &recent
 	if JobExceededTimeout(job, time.Now()) {
-		t.Fatal("agent job inside its timeout was marked overdue")
+		t.Error("agent job inside its timeout was marked overdue")
 	}
 }
 
@@ -38,7 +38,7 @@ func TestJobDeadlineAgentDefault(t *testing.T) {
 		Config:    types.JobConfig{Kind: types.JobKindAgent, Agent: &types.AgentConfig{}},
 	}
 	if !JobExceededTimeout(job, time.Now()) {
-		t.Fatal("default 60m agent timeout did not fire")
+		t.Error("default 60m agent timeout did not fire")
 	}
 }
 

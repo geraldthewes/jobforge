@@ -231,26 +231,27 @@ func TestParseAgentResultAndPhase(t *testing.T) {
 		`[main/stdout] JOBFORGE_RESULT {"branch":"agent/jobforge-abc","pr_url":"https://github.com/example/service/pull/4","verdict":"Ready","iterations":2,"findings_count":3,"status":"succeeded","dockerfile_present":true}`,
 		`[main/stdout] JOBFORGE_RESULT {"branch":"agent/jobforge-abc","pr_url":"https://github.com/example/service/pull/4","verdict":"Ready","iterations":2,"findings_count":1,"status":"succeeded","dockerfile_present":false}`,
 	}
-	if parseAgentPhaseFromLogs(logs) != types.StatusReviewing {
-		t.Fatal("expected the last phase marker")
+	if got := parseAgentPhaseFromLogs(logs); got != types.StatusReviewing {
+		t.Errorf("parseAgentPhaseFromLogs() = %q, want the last phase %q", got, types.StatusReviewing)
 	}
 	result, err := parseAgentResultFromLogs(logs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.Branch != "agent/jobforge-abc" || result.Iterations != 2 || result.FindingsCount != 1 || result.PRURL == "" {
-		t.Fatalf("result %+v", result)
+	want := types.AgentResult{
+		Branch: "agent/jobforge-abc", PRURL: "https://github.com/example/service/pull/4", Verdict: "Ready",
+		Iterations: 2, FindingsCount: 1, Status: "succeeded",
 	}
-	if result.DockerfilePresent {
-		t.Fatal("expected the last result line to win")
+	if result == nil || *result != want {
+		t.Errorf("parseAgentResultFromLogs() = %+v, want the last result line %+v", result, want)
 	}
 
 	if _, err := parseAgentResultFromLogs([]string{"[main/stdout] JOBFORGE_RESULT {not-json"}); err == nil {
-		t.Fatal("expected malformed result to fail")
+		t.Error("parseAgentResultFromLogs(malformed JSON) returned no error")
 	}
 	missing, err := parseAgentResultFromLogs([]string{"[main/stdout] no result"})
 	if err != nil || missing != nil {
-		t.Fatalf("missing result: %+v %v", missing, err)
+		t.Errorf("parseAgentResultFromLogs(no result line) = %+v, %v, want nil, nil", missing, err)
 	}
 }
 
@@ -264,18 +265,18 @@ func TestTruncateLogLinesKeepsHeadAndTail(t *testing.T) {
 	truncated := truncateLogLines(lines, 400)
 	joined := strings.Join(truncated, "\n")
 	if !strings.Contains(joined, "HEAD-MARKER") || !strings.Contains(joined, "TAIL-MARKER") {
-		t.Fatalf("head or tail missing: %s", joined)
+		t.Errorf("head or tail missing: %s", joined)
 	}
 	if !strings.Contains(joined, "truncated") {
-		t.Fatal("expected a truncation marker")
+		t.Errorf("no truncation marker in: %s", joined)
 	}
 	if len(joined) > 400 {
-		t.Fatalf("truncated log is still %d bytes", len(joined))
+		t.Errorf("truncated log is %d bytes, want at most 400", len(joined))
 	}
 
 	short := truncateLogLines([]string{"only"}, 1000)
 	if len(short) != 1 || short[0] != "only" {
-		t.Fatalf("short log changed: %#v", short)
+		t.Errorf("truncateLogLines(short log) = %q, want it unchanged", short)
 	}
 }
 
@@ -322,17 +323,17 @@ func TestFollowUpBuildJobConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg == nil || cfg.Kind != types.JobKindBuild || cfg.GitRef != "agent/jobforge-abc" || cfg.ImageName != "service" {
-		t.Fatalf("follow-up %+v", cfg)
+		t.Errorf("follow-up = %+v, want a build of service from agent/jobforge-abc", cfg)
 	}
 	parent.AgentResult.Status = types.AgentStatusChangesRequired
 	if cfg, err = FollowUpBuildJobConfig(parent); err != nil || cfg != nil {
-		t.Fatalf("expected skip when the review requires changes, cfg=%+v err=%v", cfg, err)
+		t.Errorf("expected skip when the review requires changes, cfg=%+v err=%v", cfg, err)
 	}
 	parent.AgentResult.Status = "succeeded"
 	parent.AgentResult.DockerfilePresent = false
 	cfg, err = FollowUpBuildJobConfig(parent)
 	if err != nil || cfg != nil {
-		t.Fatalf("expected skip when dockerfile is absent, cfg=%+v err=%v", cfg, err)
+		t.Errorf("expected skip when dockerfile is absent, cfg=%+v err=%v", cfg, err)
 	}
 }
 
@@ -508,25 +509,25 @@ func TestInvalidAgentCPUUsesDefault(t *testing.T) {
 	}
 	res := spec.TaskGroups[0].Tasks[0].Resources
 	if res == nil || res.CPU == nil || *res.CPU != 2000 || res.MemoryMB == nil || *res.MemoryMB != 512 || res.DiskMB == nil || *res.DiskMB != 100 {
-		t.Fatalf("resources = %#v, want cpu 2000, memory 512, disk 100", res)
+		t.Errorf("resources = %#v, want cpu 2000, memory 512, disk 100", res)
 	}
 }
 
 func TestGenerateAgentLockKey(t *testing.T) {
 	key := GenerateAgentLockKey("https://github.com/example/service.git", "feature/one")
-	if key != "agent-github-com-example-service-feature-one" {
-		t.Fatalf("lock key %s", key)
+	if want := "agent-github-com-example-service-feature-one"; key != want {
+		t.Errorf("lock key = %s, want %s", key, want)
 	}
 	withCreds := GenerateAgentLockKey("https://user:s3cret@github.com/example/service.git", "feature/one")
 	if withCreds != key {
-		t.Fatalf("credential URL lock key %s, want %s", withCreds, key)
+		t.Errorf("credential URL lock key %s, want %s", withCreds, key)
 	}
 	if strings.Contains(withCreds, "s3cret") {
-		t.Fatalf("lock key contains a credential: %s", withCreds)
+		t.Errorf("lock key contains a credential: %s", withCreds)
 	}
 	other := GenerateAgentLockKey("https://github.com/example/service.git", "main")
 	if key == other {
-		t.Fatal("different refs must not share a lock key")
+		t.Errorf("refs feature/one and main share the lock key %s", key)
 	}
 }
 

@@ -105,10 +105,10 @@ func TestRunnerEmitsResultOnTerm(t *testing.T) {
 	}
 	text := output.String()
 	if !strings.Contains(text, "AGENT_TIMEOUT 1 exceeded") {
-		t.Fatalf("watchdog did not fire (err=%v):\n%s", err, text)
+		t.Errorf("watchdog did not fire (err=%v):\n%s", err, text)
 	}
 	if !strings.Contains(text, "JOBFORGE_RESULT") || !strings.Contains(text, `"status":"failed"`) {
-		t.Fatalf("runner output missing failed JOBFORGE_RESULT (err=%v):\n%s", err, text)
+		t.Errorf("runner output missing failed JOBFORGE_RESULT (err=%v):\n%s", err, text)
 	}
 }
 
