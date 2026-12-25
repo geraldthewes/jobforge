@@ -216,10 +216,10 @@ func TestBuildSpecUsesGitCredentials(t *testing.T) {
 	}
 	script := spec.TaskGroups[0].Tasks[0].Config["args"].([]string)[1]
 	if !strings.Contains(script, "/secrets/git-creds") || !strings.Contains(script, "x-access-token") {
-		t.Fatal("build clone does not use git credentials")
+		t.Errorf("build script does not clone with git credentials:\n%s", script)
 	}
 	if !strings.Contains(script, "https://github.com/example/service.git") {
-		t.Fatal("build clone lost the repo URL")
+		t.Errorf("build script does not contain the repository URL:\n%s", script)
 	}
 }
 
