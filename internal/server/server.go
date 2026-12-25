@@ -74,7 +74,7 @@ func extractPythonTestOutput(logs []string) []string {
 	var pythonOutput []string
 	inPythonSection := false
 	for _, line := range logs {
-		if strings.HasPrefix(line, "=== Python Test Output") {
+		if strings.HasPrefix(line, nomad.PythonTestOutputMarker) {
 			inPythonSection = true
 		}
 		if inPythonSection {
@@ -1815,11 +1815,11 @@ func (s *Server) handleReportTestResult(w http.ResponseWriter, r *http.Request, 
 
 	// Append CLI-reported output to logs
 	if req.Stdout != "" {
-		job.Logs.Test = append(job.Logs.Test, "=== Python Test Output (stdout) ===")
+		job.Logs.Test = append(job.Logs.Test, nomad.PythonTestOutputMarker+" (stdout) ===")
 		job.Logs.Test = append(job.Logs.Test, strings.Split(req.Stdout, "\n")...)
 	}
 	if req.Stderr != "" {
-		job.Logs.Test = append(job.Logs.Test, "=== Python Test Output (stderr) ===")
+		job.Logs.Test = append(job.Logs.Test, nomad.PythonTestOutputMarker+" (stderr) ===")
 		job.Logs.Test = append(job.Logs.Test, strings.Split(req.Stderr, "\n")...)
 	}
 

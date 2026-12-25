@@ -10,7 +10,7 @@ Jobforge is a build → test → publish state machine. Agent work needs a diffe
 - Decision: the runner is an embedded shell script. Git host HTTP calls live in `internal/githost` and are mirrored by the script.
 - Decision: opencode is `opencode run --standalone --auto`. The agent image configures opencode and sourced-review for the local `large` and `fast` models only, so no provider key is needed and code does not leave the cluster. A job can still set `review.connection` with a key from Vault.
 - Decision: review verdicts come from the JSON document, not the process exit code.
-- Decision: Consul log values keep a head and a tail under 256KB.
+- Decision: Consul log values keep a head and a tail under 256KB. The limit covers all phases of a job together, for build jobs too. The logs endpoint still returns full build, test, and publish logs while Nomad has them.
 - Decision: the monitor kills agent jobs that pass `agent.timeout`.
 - Decision: the monitor and the status endpoints share one locked refresh, and a finished job is never re-evaluated. Nomad reports a killed allocation as complete.
 - Decision: a branch whose last review requires changes gets a pull request but no follow-up build.

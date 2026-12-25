@@ -10,6 +10,7 @@ import (
 	consulapi "github.com/hashicorp/consul/api"
 	"github.com/sirupsen/logrus"
 
+	"nomad-mcp-builder/internal/nomad"
 	"nomad-mcp-builder/pkg/types"
 )
 
@@ -39,11 +40,14 @@ func NewConsulStorage(address, token, datacenter, keyPrefix string) (*ConsulStor
 	}, nil
 }
 
-// StoreJob stores a job in Consul KV
+// StoreJob stores a job in Consul KV. Oversize logs are truncated in the stored
+// copy only, because Consul rejects large values.
 func (cs *ConsulStorage) StoreJob(job *types.Job) error {
 	key := fmt.Sprintf("%s/jobs/%s", cs.keyPrefix, job.ID)
 
-	data, err := json.Marshal(job)
+	stored := *job
+	stored.Logs = nomad.BoundStoredLogs(job.Logs)
+	data, err := json.Marshal(stored)
 	if err != nil {
 		return fmt.Errorf("failed to marshal job: %w", err)
 	}

@@ -65,7 +65,7 @@ A sample spec is in [examples/agent-job.yaml](examples/agent-job.yaml). The cont
 
 The agent container is a trust boundary: the git token, and any model credential the job adds, are in its environment. Give agent jobs a short-lived token scoped to push and open pull requests on that repository.
 
-Webhooks emit `agent.completed` and `agent.failed` in addition to the existing job events. Agent logs stored in Consul keep the head and the tail so the record stays under Consul's value size limit. `agent.timeout` (default 60m) is enforced by killing the Nomad job when the deadline passes. Agent jobs count toward the per-owner job limit.
+Webhooks emit `agent.completed` and `agent.failed` in addition to the existing job events. Logs stored in Consul, for build jobs too, keep the head and the tail when they are too large for Consul's value size limit. `agent.timeout` (default 60m) is enforced by killing the Nomad job when the deadline passes. Agent jobs count toward the per-owner job limit.
 
 ## API Endpoints
 
