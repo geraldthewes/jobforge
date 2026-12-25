@@ -13,6 +13,7 @@ The system enables users and coding agents to submit Docker image build jobs rem
 - **Unpushed Commits Detection**: Safety check warns before building if local commits aren't pushed
 - **Semantic Versioning**: Automatic patch incrementing with branch-aware tagging
 - **Three-Phase Build Pipeline**: Build → Test → Publish workflow orchestration
+- **Agent Jobs**: One Nomad allocation runs opencode, sourced-review, and opens a GitHub or Gitea pull request
 - **Rootless Buildah Integration**: Secure, daemonless container building
 - **Private Registry Workflow**: Intermediate image handling via private registries
 - **Consul/Vault Integration**: Configuration and secret management
@@ -47,6 +48,24 @@ The system enables users and coding agents to submit Docker image build jobs rem
                    │  Secrets    │
                    └─────────────┘
 ```
+
+## Agent jobs
+
+`kind: agent` runs a coding-agent pipeline in one unprivileged container. Build jobs stay the default when `kind` is omitted.
+
+The allocation does the steps in order: clone the repo, create a branch, run `opencode run --standalone --auto` (opencode and sourced-review use the local `large` and `fast` models configured in [deploy/agent](deploy/agent), which need no API key), commit, run `sourced-review`, and if the verdict is `Changes required` send the matching findings back to opencode. That loop stops at `review.max_iterations` (default 2). The branch is then pushed and a pull request is opened. The task prints one line:
+
+```text
+JOBFORGE_RESULT {"branch":"...","pr_url":"...","verdict":"...","iterations":1,"findings_count":0,"status":"succeeded","dockerfile_present":true}
+```
+
+Jobforge stores that result. Status moves through `AGENT_RUNNING` and `REVIEWING`, then `SUCCEEDED` or `FAILED`. When `agent.follow_up_build.enabled` is true and the pushed branch contains the configured Dockerfile, jobforge submits its normal build/test job on that branch. It does not build a branch whose last review verdict is `Changes required`; the pull request is still opened.
+
+A sample spec is in [examples/agent-job.yaml](examples/agent-job.yaml). The container image is built from [deploy/agent/Dockerfile](deploy/agent/Dockerfile): `REGISTRY_URL=registry.cluster:5000 make agent-push` rebuilds it, scans it with Trivy and pushes it (it clones sourced-review over SSH). The Dockerfile pins base images, packages and tools; raise the pins to pick up security fixes. Nodes pull the image from the registry, so push it before submitting the first agent job and after changing anything in `deploy/agent`. Field-level documentation is in [docs/JobSpec.md](docs/JobSpec.md).
+
+The agent container is a trust boundary: the git token, and any model credential the job adds, are in its environment. Give agent jobs a short-lived token scoped to push and open pull requests on that repository.
+
+Webhooks emit `agent.completed` and `agent.failed` in addition to the existing job events. Logs stored in Consul, for build jobs too, keep the head and the tail when they are too large for Consul's value size limit. `agent.timeout` (default 60m) is enforced by killing the Nomad job when the deadline passes. Agent jobs count toward the per-owner job limit.
 
 ## API Endpoints
 
@@ -134,6 +153,8 @@ Direct HTTP/JSON endpoints:
 - `POST /json/getHistory` - Get job history
 - `GET /json/streamLogs?job_id=<id>` - WebSocket log streaming
 
+Status and history responses include the job config, with `[REDACTED]` in place of `webhook_secret` and the values of `webhook_headers`.
+
 ### Lock Management Endpoints
 - `GET /json/locks` - List all build locks
 - `POST /json/locks/force-unlock` - Force release locks
@@ -143,7 +164,7 @@ Direct HTTP/JSON endpoints:
 - `POST /json/prune-storage` - Submit storage prune job
 - `POST /json/cleanup-buildah-cache` - Fix corrupted buildah storage
 
-### 3. Health & Monitoring
+### 4. Health & Monitoring
 
 - `GET /health` - Service health check (on SERVER_PORT, default 8080)
 - `GET /ready` - Readiness probe (on SERVER_PORT, default 8080)
@@ -846,7 +867,7 @@ Commands:
   submit-job <json>     Submit a new build job (JSON from arg or stdin)
   get-status <job-id>   Get status of a job
   get-logs [options] <job-id>  Get logs for a job
-                        Options: --phase <phase>  Filter logs by phase (build, test, publish)
+                        Options: --phase <phase>  Filter logs by phase (build, test, publish, agent)
   kill-job <job-id>     Kill a running job
   cleanup <job-id>      Clean up resources for a job
   get-history [limit] [offset]  Get job history (optional limit, optional offset)
@@ -914,11 +935,13 @@ jobforge get-logs abc123-def456-789
 jobforge get-logs --phase build abc123-def456-789
 jobforge get-logs --phase test abc123-def456-789
 jobforge get-logs --phase publish abc123-def456-789
+jobforge get-logs --phase agent abc123-def456-789
 
 # Backward compatible positional syntax also works
 jobforge get-logs abc123-def456-789 build
 jobforge get-logs abc123-def456-789 test
 jobforge get-logs abc123-def456-789 publish
+jobforge get-logs abc123-def456-789 agent
 ```
 
 #### Kill a Running Job
@@ -1435,7 +1458,7 @@ This installs golangci-lint, gitleaks and govulncheck, and points git at `.githo
 - **pre-commit**: `gofmt` on staged Go files, golangci-lint (including gosec) on changes since `HEAD`, and gitleaks on staged changes. Lint looks at the working tree, so unstaged edits are checked too.
 - **pre-push**: unit tests with `-race` (same packages as CI) and govulncheck.
 
-Skip once with `--no-verify`. CI still runs the unit tests and lint on every pull request.
+Skip once with `--no-verify`. CI still runs the unit tests and lint on every pull request, builds the agent image with an empty stand-in for sourced-review, and fails when total coverage drops below `MIN_COVERAGE` in `.github/workflows/ci.yml`.
 
 `make docker-push` scans the image with Trivy (`make docker-scan`) before pushing, and stops on HIGH or CRITICAL vulnerabilities that have a fix.
 
@@ -1481,6 +1504,8 @@ Enable debug logging:
 export LOG_LEVEL=debug
 ./jobforge-service
 ```
+
+At this level the job monitor logs `active_jobs` and `duration_ms` for each 5-second check that has active jobs. A check that takes 5 seconds or longer is logged as a warning at the default level.
 
 #### API Verbose Logging
 
@@ -1542,6 +1567,8 @@ The project includes comprehensive integration tests that:
 - Consul accessible for service discovery
 - Registry accessible at `registry.cluster:5000`
 
+When the service is not in Consul, the tests are skipped and the run still passes. Use `-v` and check for `SKIP` lines before you read a pass as a tested service.
+
 **Run the full integration test:**
 
 ```bash
@@ -1550,6 +1577,14 @@ export CONSUL_HTTP_ADDR="10.0.1.12:8500"
 
 # Run the comprehensive integration test (15 minute timeout)
 go test -v ./test/integration -run TestConsulDiscoveryAndBuildWorkflow -timeout 15m
+```
+
+**Run the agent job test:**
+
+`TestAgentWorkflow` is skipped unless `AGENT_TEST_CONFIG` names a `kind: agent` job file, such as an edited copy of [examples/agent-job.yaml](examples/agent-job.yaml). The job pushes a branch and can open a pull request, so use a repository that may receive them. Give an absolute path, and a `-timeout` above `agent.timeout`.
+
+```bash
+AGENT_TEST_CONFIG=/path/to/agent-job.yaml go test -v ./test/integration -run TestAgentWorkflow -timeout 130m
 ```
 
 **Test Output:**
@@ -1671,7 +1706,7 @@ Developer Machine:
 Nomad Cluster: 10.0.1.x network
 
 Webhook Test Flow:
-Service (10.0.1.16) → VPN Bridge → Test Receiver (10.0.6.17:8889)
+Service (10.0.1.16) → VPN Bridge → Test Receiver (10.0.6.17, a free port)
 ```
 
 #### What the Test Validates

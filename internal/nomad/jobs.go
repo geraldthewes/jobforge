@@ -6,18 +6,18 @@ import (
 	"time"
 
 	nomadapi "github.com/hashicorp/nomad/api"
-	
+
 	"nomad-mcp-builder/pkg/types"
 )
 
 // createBuildJobSpec creates a Nomad job specification for the build phase
 func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 	jobID := fmt.Sprintf("build-%s", job.ID)
-	
+
 	// Resource limits with defaults for build phase
 	buildDefaults := types.PhaseResourceLimits{
-		CPU:    "1000", // Default 1000 MHz
-		Memory: "2048", // Default 2048 MB
+		CPU:    "1000",  // Default 1000 MHz
+		Memory: "2048",  // Default 2048 MB
 		Disk:   "10240", // Default 10 GB
 	}
 
@@ -27,27 +27,27 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 	fmt.Sscanf(buildLimits.CPU, "%d", &cpu)
 	fmt.Sscanf(buildLimits.Memory, "%d", &memory)
 	fmt.Sscanf(buildLimits.Disk, "%d", &disk)
-	
+
 	// Determine if we should skip tests (no tests configured)
 	// Python tests also require the temp image flow
 	skipTests := job.Config.Test == nil || (len(job.Config.Test.Commands) == 0 && !job.Config.Test.EntryPoint && job.Config.Test.PythonFile == "")
-	
+
 	var buildImageNames []string
 	var pushCommands []string
-	
+
 	if skipTests {
 		// No tests - build directly with final image names and push to final registry
 		baseImageName := fmt.Sprintf("%s/%s", job.Config.RegistryURL, job.Config.ImageName)
-		
+
 		// Build with final image names directly
 		for _, tag := range job.Config.ImageTags {
 			finalImageName := fmt.Sprintf("%s:%s", baseImageName, tag)
 			buildImageNames = append(buildImageNames, finalImageName)
 		}
-		
+
 		// Push commands for each final tag
 		for _, imageName := range buildImageNames {
-			pushCommands = append(pushCommands, 
+			pushCommands = append(pushCommands,
 				fmt.Sprintf("buildah push --tls-verify=true %s docker://%s", imageName, imageName))
 		}
 	} else {
@@ -58,12 +58,12 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 			fmt.Sprintf("buildah push --tls-verify=true %s docker://%s", tempImageName, tempImageName),
 		}
 	}
-	
+
 	// Create isolated cache directory for this project to prevent tag contamination
 	sanitizedImageName := strings.ToLower(strings.ReplaceAll(job.Config.ImageName, "/", "-"))
 	sanitizedImageName = strings.ReplaceAll(sanitizedImageName, "_", "-")
 	isolatedCacheDir := fmt.Sprintf("/var/lib/containers/%s", sanitizedImageName)
-	
+
 	// Build the task commands with layer caching and proper HTTPS handling
 	buildCommands := []string{
 		"#!/bin/bash",
@@ -74,14 +74,14 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		fmt.Sprintf("mkdir -p %s %s/tmp", isolatedCacheDir, isolatedCacheDir),
 		"",
 	}
-	
+
 	// Add aggressive cache clearing if requested
 	if job.Config.ClearCache {
 		buildCommands = append(buildCommands,
 			"# Clear cache requested - performing aggressive cleanup",
 			"echo 'Clearing build cache as requested...'",
 			"",
-			"# Remove isolated cache directory completely", 
+			"# Remove isolated cache directory completely",
 			fmt.Sprintf("rm -rf %s", isolatedCacheDir),
 			fmt.Sprintf("mkdir -p %s %s/tmp", isolatedCacheDir, isolatedCacheDir),
 			"",
@@ -106,22 +106,38 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 			"",
 		)
 	}
-	
-	// Add repository cloning and setup
+
+	// Add repository cloning and setup. Git credentials rendered to
+	// /secrets/git-creds are applied when the file is present.
 	buildCommands = append(buildCommands,
-		"# Clone repository", 
-		fmt.Sprintf("git clone %s /tmp/repo", job.Config.RepoURL),
+		"# Clone repository",
+		fmt.Sprintf("REPO_URL=%s", shellQuote(job.Config.RepoURL)),
+		fmt.Sprintf("GIT_REF=%s", shellQuote(job.Config.GitRef)),
+		"if [ -f /secrets/git-creds ]; then",
+		"  set -a",
+		"  . /secrets/git-creds",
+		"  set +a",
+		"fi",
+		"CLONE_URL=\"$REPO_URL\"",
+		"GIT_AUTH_TOKEN=\"${GIT_TOKEN:-${GIT_PASSWORD:-}}\"",
+		"if [ -n \"$GIT_AUTH_TOKEN\" ]; then",
+		"  case \"$CLONE_URL\" in",
+		"    https://*) CLONE_URL=\"https://x-access-token:${GIT_AUTH_TOKEN}@${CLONE_URL#https://}\" ;;",
+		"    http://*) CLONE_URL=\"http://x-access-token:${GIT_AUTH_TOKEN}@${CLONE_URL#http://}\" ;;",
+		"  esac",
+		"fi",
+		"git clone \"$CLONE_URL\" /tmp/repo",
 		"cd /tmp/repo",
-		fmt.Sprintf("git checkout %s", job.Config.GitRef),
+		"git checkout \"$GIT_REF\"",
 		"",
 		"# Configure Buildah for isolated layer caching",
 		"export STORAGE_DRIVER=overlay",
-		"export BUILDAH_LAYERS=true",  // Enable layer caching by default
+		"export BUILDAH_LAYERS=true",                            // Enable layer caching by default
 		fmt.Sprintf("export BUILDAH_ROOT=%s", isolatedCacheDir), // Use isolated cache
-		fmt.Sprintf("export TMPDIR=%s/tmp", isolatedCacheDir), // Use isolated tmp
+		fmt.Sprintf("export TMPDIR=%s/tmp", isolatedCacheDir),   // Use isolated tmp
 		"",
 	)
-	
+
 	// Determine build context (default to "." if not specified)
 	buildContext := job.Config.DockerfileContext
 	if buildContext == "" {
@@ -142,7 +158,7 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 			fmt.Sprintf("buildah bud --isolation=chroot --layers --file %s --tag %s %s",
 				job.Config.DockerfilePath, buildImageNames[0], buildContext))
 	}
-	
+
 	buildCommands = append(buildCommands,
 		"",
 		"# Authenticate with registry if credentials are provided and non-empty",
@@ -162,7 +178,7 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		"export BUILDAH_TLS_VERIFY=true",
 		"",
 	)
-	
+
 	// Add push commands
 	if skipTests {
 		buildCommands = append(buildCommands, "# Push directly to final image tags (no tests configured)")
@@ -170,7 +186,7 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		buildCommands = append(buildCommands, "# Push temporary image for testing")
 	}
 	buildCommands = append(buildCommands, pushCommands...)
-	
+
 	// Post-build cache management
 	buildCommands = append(buildCommands,
 		"",
@@ -183,13 +199,13 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		"# Remove our specific build images from local storage to save space",
 		"# (they're now in the registry, and we don't need them locally anymore)",
 	)
-	
+
 	// Remove each built image from local storage
 	for _, imageName := range buildImageNames {
 		buildCommands = append(buildCommands,
 			fmt.Sprintf("buildah rmi %s 2>/dev/null || echo 'Build image %s already removed'", imageName, imageName))
 	}
-	
+
 	buildCommands = append(buildCommands,
 		"",
 		"# Clean up any dangling/unused images older than this build",
@@ -205,7 +221,7 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		"echo 'Build completed successfully'",
 		"exit 0", // Explicitly exit to ensure container terminates
 	)
-	
+
 	jobSpec := &nomadapi.Job{
 		ID:          &jobID,
 		Name:        &jobID,
@@ -230,21 +246,23 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 						Name:   "main",
 						Driver: "docker",
 						Config: map[string]interface{}{
-							"image": "quay.io/buildah/stable:latest",
+							"image":   "quay.io/buildah/stable:latest",
 							"command": "/bin/bash",
-							"args": []string{"-c", strings.Join(buildCommands, "\n")},
+							// Nomad parses ${...} in the task config as HCL and rejects
+							// shell forms such as ${VAR:-}. $${ reaches the shell as ${.
+							"args":       []string{"-c", strings.ReplaceAll(strings.Join(buildCommands, "\n"), "${", "$${")},
 							"privileged": true, // Use privileged for simpler overlay without fuse-overlayfs
 							"volumes": []string{
 								"/opt/nomad/data/buildah-cache:/var/lib/containers:rw", // Persistent layer cache
-								"/etc/docker/certs.d:/etc/containers/certs.d:ro",   // Registry certificates for buildah
-								"/etc/docker/certs.d:/etc/docker/certs.d:ro",       // Registry certificates for Docker compat
-								"/etc/ssl/certs:/etc/ssl/certs:ro",                 // System CA certificates
+								"/etc/docker/certs.d:/etc/containers/certs.d:ro",       // Registry certificates for buildah
+								"/etc/docker/certs.d:/etc/docker/certs.d:ro",           // Registry certificates for Docker compat
+								"/etc/ssl/certs:/etc/ssl/certs:ro",                     // System CA certificates
 							},
 						},
 						Env: map[string]string{
-							"BUILDAH_ISOLATION": "chroot",
-							"STORAGE_DRIVER":    "overlay",
-							"BUILDAH_LAYERS":    "true", // Enable layer caching for large images
+							"BUILDAH_ISOLATION":  "chroot",
+							"STORAGE_DRIVER":     "overlay",
+							"BUILDAH_LAYERS":     "true", // Enable layer caching for large images
 							"BUILDAH_TLS_VERIFY": "true", // Enable TLS verification
 						},
 						Resources: &nomadapi.Resources{
@@ -261,11 +279,11 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 			},
 		},
 		// Allow job to run (don't auto-stop)
-		Stop:        boolPtr(false),
+		Stop: boolPtr(false),
 	}
-	
+
 	// KillTimeout is now set per task using configurable value
-	
+
 	// Add Vault integration and templates only if needed
 	templates := buildTemplates(job)
 	if len(templates) > 0 {
@@ -277,7 +295,7 @@ func (nc *Client) createBuildJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		}
 		mainTask.Templates = templates
 	}
-	
+
 	return jobSpec, nil
 }
 
@@ -330,7 +348,7 @@ func (nc *Client) CreateTestJobSpecs(job *types.Job, buildNodeID string) ([]*nom
 	if len(job.Config.Test.Commands) > 0 {
 		for i, testCmd := range job.Config.Test.Commands {
 			jobID := fmt.Sprintf("test-cmd-%s-%d", job.ID, i)
-			
+
 			testJobSpec := &nomadapi.Job{
 				ID:          &jobID,
 				Name:        &jobID,
@@ -377,7 +395,7 @@ func (nc *Client) CreateTestJobSpecs(job *types.Job, buildNodeID string) ([]*nom
 					},
 				},
 			}
-			
+
 			// Add Vault integration if vault secrets OR registry credentials are needed
 			if (job.Config.Test != nil && len(job.Config.Test.VaultSecrets) > 0) || job.Config.RegistryCredentialsPath != "" {
 				templates := testTemplates(job)
@@ -408,7 +426,7 @@ func (nc *Client) CreateTestJobSpecs(job *types.Job, buildNodeID string) ([]*nom
 	// Mode 2: Create a test job that runs the image's entry point/CMD
 	if job.Config.Test.EntryPoint {
 		jobID := fmt.Sprintf("test-entry-%s", job.ID)
-		
+
 		testJobSpec := &nomadapi.Job{
 			ID:          &jobID,
 			Name:        &jobID,
@@ -438,7 +456,7 @@ func (nc *Client) CreateTestJobSpecs(job *types.Job, buildNodeID string) ([]*nom
 							Name:        "main",
 							Driver:      "docker",
 							Config:      nc.configureTestDockerConfig(job, tempImageName, ""), // Empty testCmd for entrypoint
-							Env:         nc.buildTestEnv(job), // Add test environment variables with GPU defaults
+							Env:         nc.buildTestEnv(job),                                 // Add test environment variables with GPU defaults
 							Resources:   nc.buildTestResources(job, cpu, memory, disk),
 							KillTimeout: &nc.config.Build.KillTimeout,
 							LogConfig: &nomadapi.LogConfig{
@@ -453,7 +471,7 @@ func (nc *Client) CreateTestJobSpecs(job *types.Job, buildNodeID string) ([]*nom
 				},
 			},
 		}
-		
+
 		// Add Vault integration if vault secrets OR registry credentials are needed
 		if (job.Config.Test != nil && len(job.Config.Test.VaultSecrets) > 0) || job.Config.RegistryCredentialsPath != "" {
 			templates := testTemplates(job)
@@ -484,7 +502,7 @@ func (nc *Client) CreateTestJobSpecs(job *types.Job, buildNodeID string) ([]*nom
 	if len(testJobs) == 0 {
 		return []*nomadapi.Job{}, nil
 	}
-	
+
 	return testJobs, nil
 }
 
@@ -632,7 +650,7 @@ func (nc *Client) createExternalTestJobSpec(job *types.Job, buildNodeID string) 
 // createPublishJobSpec creates a Nomad job specification for the publish phase
 func (nc *Client) createPublishJobSpec(job *types.Job) (*nomadapi.Job, error) {
 	jobID := fmt.Sprintf("publish-%s", job.ID)
-	
+
 	// Resource limits with defaults for publish phase
 	publishDefaults := types.PhaseResourceLimits{
 		CPU:    "500",  // Minimal for publish phase
@@ -646,10 +664,10 @@ func (nc *Client) createPublishJobSpec(job *types.Job) (*nomadapi.Job, error) {
 	fmt.Sscanf(publishLimits.CPU, "%d", &cpu)
 	fmt.Sscanf(publishLimits.Memory, "%d", &memory)
 	fmt.Sscanf(publishLimits.Disk, "%d", &disk)
-	
+
 	// Create temporary and final image names
 	tempImageName := nc.generateTempImageName(job)
-	
+
 	// Build publish commands for each tag
 	publishCommands := []string{
 		"#!/bin/bash",
@@ -660,7 +678,7 @@ func (nc *Client) createPublishJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		"",
 		"# Tag and push to final destinations",
 	}
-	
+
 	for _, tag := range job.Config.ImageTags {
 		finalImageName := fmt.Sprintf("%s/%s:%s", job.Config.RegistryURL, job.Config.ImageName, tag)
 		publishCommands = append(publishCommands,
@@ -687,12 +705,12 @@ func (nc *Client) createPublishJobSpec(job *types.Job) (*nomadapi.Job, error) {
 			"",
 		)
 	}
-	
-	publishCommands = append(publishCommands, 
+
+	publishCommands = append(publishCommands,
 		"echo 'All images published successfully'",
 		"exit 0", // Explicitly exit to ensure container terminates
 	)
-	
+
 	jobSpec := &nomadapi.Job{
 		ID:          &jobID,
 		Name:        &jobID,
@@ -722,10 +740,10 @@ func (nc *Client) createPublishJobSpec(job *types.Job) (*nomadapi.Job, error) {
 							"args":    []string{"-c", strings.Join(publishCommands, "\n")},
 							// Add capabilities required for Buildah user namespaces
 							"cap_add": []string{
-								"SYS_ADMIN",     // Required for mount operations
-								"SETUID",        // Required for user namespace operations
-								"SETGID",        // Required for user namespace operations
-								"SYS_CHROOT",    // Required for chroot operations
+								"SYS_ADMIN",  // Required for mount operations
+								"SETUID",     // Required for user namespace operations
+								"SETGID",     // Required for user namespace operations
+								"SYS_CHROOT", // Required for chroot operations
 							},
 							// Enable user namespace mapping
 							"userns_mode": "host",
@@ -737,18 +755,18 @@ func (nc *Client) createPublishJobSpec(job *types.Job) (*nomadapi.Job, error) {
 							// Mount cgroup filesystem for container management
 							"volumes": []string{
 								"/sys/fs/cgroup:/sys/fs/cgroup:rw",
-								"/tmp:/tmp:rw",  // Ensure tmp is writable
-								"/etc/docker/certs.d:/etc/containers/certs.d:ro",   // Registry certificates
+								"/tmp:/tmp:rw",                                   // Ensure tmp is writable
+								"/etc/docker/certs.d:/etc/containers/certs.d:ro", // Registry certificates
 							},
 							// Removed /dev/fuse device to avoid version constraints
 						},
 						Env: map[string]string{
-							"BUILDAH_ISOLATION": "chroot",  // Use chroot isolation to avoid cgroup issues
-							"STORAGE_DRIVER":    "vfs",     // Use VFS storage driver for better compatibility
-							"BUILDAH_FORMAT":    "oci",     // Ensure OCI format
-							"BUILDAH_LAYERS":    "false",   // Disable layer caching to simplify
-							"_BUILDAH_STARTED_IN_USERNS": "1", // Tell buildah we're in a user namespace
-							"BUILDAH_ROOTLESS":  "1",       // Enable rootless mode
+							"BUILDAH_ISOLATION":          "chroot", // Use chroot isolation to avoid cgroup issues
+							"STORAGE_DRIVER":             "vfs",    // Use VFS storage driver for better compatibility
+							"BUILDAH_FORMAT":             "oci",    // Ensure OCI format
+							"BUILDAH_LAYERS":             "false",  // Disable layer caching to simplify
+							"_BUILDAH_STARTED_IN_USERNS": "1",      // Tell buildah we're in a user namespace
+							"BUILDAH_ROOTLESS":           "1",      // Enable rootless mode
 							// Remove cgroup manager to avoid delegation issues
 						},
 						Resources: &nomadapi.Resources{
@@ -765,7 +783,7 @@ func (nc *Client) createPublishJobSpec(job *types.Job) (*nomadapi.Job, error) {
 			},
 		},
 	}
-	
+
 	// Add Vault integration and templates only if needed
 	templates := publishTemplates(job)
 	if len(templates) > 0 {
@@ -777,17 +795,17 @@ func (nc *Client) createPublishJobSpec(job *types.Job) (*nomadapi.Job, error) {
 		}
 		mainTask.Templates = templates
 	}
-	
+
 	return jobSpec, nil
 }
 
 // createCleanupJobSpec creates a Nomad job specification for cleanup operations
 func (nc *Client) createCleanupJobSpec(job *types.Job) *nomadapi.Job {
 	jobID := fmt.Sprintf("cleanup-%s", job.ID)
-	
+
 	// Create temporary image name for cleanup
 	tempImageName := nc.generateTempImageName(job)
-	
+
 	// Extract registry host, image path, and tag for API calls
 	registryHost := registryHost(tempImageName)
 	imageWithTag := strings.TrimPrefix(tempImageName, registryHost+"/")
@@ -868,7 +886,7 @@ func (nc *Client) createCleanupJobSpec(job *types.Job) *nomadapi.Job {
 		"",
 		"echo 'Cleanup completed successfully'",
 	}
-	
+
 	jobSpec := &nomadapi.Job{
 		ID:          &jobID,
 		Name:        &jobID,
@@ -937,6 +955,10 @@ func stringPtr(s string) *string {
 	return &s
 }
 
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
 func intPtr(i int) *int {
 	return &i
 }
@@ -977,26 +999,60 @@ func durationPtr(d string) *time.Duration {
 	return &duration
 }
 
+// secretFilePerms makes a rendered secret readable by root only. Nomad's default
+// is 0644. Nomad writes and reads the files as root, and the build container,
+// which sources its credentials files, runs as root too.
+const secretFilePerms = "0400"
+
+// gitCredentialsTemplate renders git credentials to a file the build task can
+// source. Absent fields are left out: rendering them would export "<no value>",
+// which looks like a real credential.
+func gitCredentialsTemplate(path string) *nomadapi.Template {
+	return &nomadapi.Template{
+		DestPath:   stringPtr("/secrets/git-creds"),
+		ChangeMode: stringPtr("restart"),
+		Perms:      stringPtr(secretFilePerms),
+		EmbeddedTmpl: stringPtr(fmt.Sprintf(`
+{{- with secret "%s" -}}
+{{ with .Data.data.username }}export GIT_USERNAME="{{ . }}"
+{{ end }}{{ with .Data.data.password }}export GIT_PASSWORD="{{ . }}"
+{{ end }}{{ with .Data.data.token }}export GIT_TOKEN="{{ . }}"
+{{ end }}{{ with .Data.data.ssh_key }}export GIT_SSH_KEY="{{ . }}"
+{{ end }}{{- end -}}
+`, path)),
+	}
+}
+
+// gitCredentialsEnvTemplate has Nomad load the same credentials as environment
+// variables. The agent container does not run as root, so it could not read a
+// file that is closed to other users. toJSON quotes any value, including a
+// multi-line key, in the form Nomad's env parser accepts.
+func gitCredentialsEnvTemplate(path string) *nomadapi.Template {
+	return &nomadapi.Template{
+		DestPath:   stringPtr("secrets/git-creds.env"),
+		ChangeMode: stringPtr("noop"),
+		Perms:      stringPtr(secretFilePerms),
+		Envvars:    boolPtr(true),
+		EmbeddedTmpl: stringPtr(fmt.Sprintf(`
+{{- with secret "%s" -}}
+{{ with .Data.data.username }}GIT_USERNAME={{ . | toJSON }}
+{{ end }}{{ with .Data.data.password }}GIT_PASSWORD={{ . | toJSON }}
+{{ end }}{{ with .Data.data.token }}GIT_TOKEN={{ . | toJSON }}
+{{ end }}{{ with .Data.data.ssh_key }}GIT_SSH_KEY={{ . | toJSON }}
+{{ end }}{{- end -}}
+`, path)),
+	}
+}
+
 // buildTemplates creates Vault templates for a job, conditionally including registry credentials
 func buildTemplates(job *types.Job) []*nomadapi.Template {
 	var templates []*nomadapi.Template
 
 	// Only add git credentials template if path is provided and not empty
 	if job.Config.GitCredentialsPath != "" {
-		gitTemplate := &nomadapi.Template{
-			DestPath:   stringPtr("/secrets/git-creds"),
-			ChangeMode: stringPtr("restart"),
-			EmbeddedTmpl: stringPtr(fmt.Sprintf(`
-{{- with secret "%s" -}}
-export GIT_USERNAME="{{ .Data.data.username }}"
-export GIT_PASSWORD="{{ .Data.data.password }}"
-export GIT_SSH_KEY="{{ .Data.data.ssh_key }}"
-{{- end -}}
-`, job.Config.GitCredentialsPath)),
-		}
-		templates = append(templates, gitTemplate)
+		templates = append(templates, gitCredentialsTemplate(job.Config.GitCredentialsPath))
 	}
-	
+
 	// Only add registry credentials template if path is provided and not empty
 	if job.Config.RegistryCredentialsPath != "" {
 		registryTemplate := &nomadapi.Template{
@@ -1011,7 +1067,7 @@ export REGISTRY_PASSWORD="{{ .Data.data.password }}"
 		}
 		templates = append(templates, registryTemplate)
 	}
-	
+
 	return templates
 }
 
@@ -1059,6 +1115,7 @@ func generateVaultSecretTemplate(secret types.VaultSecret, index int) *nomadapi.
 	return &nomadapi.Template{
 		DestPath:     stringPtr(fmt.Sprintf("secrets/vault-%d.env", index)),
 		ChangeMode:   stringPtr("restart"),
+		Perms:        stringPtr(secretFilePerms),
 		EmbeddedTmpl: stringPtr(tmplData.String()),
 		Envvars:      boolPtr(true), // Load secrets as environment variables
 	}
@@ -1067,7 +1124,7 @@ func generateVaultSecretTemplate(secret types.VaultSecret, index int) *nomadapi.
 // publishTemplates creates Vault templates for the publish phase (only registry credentials if needed)
 func publishTemplates(job *types.Job) []*nomadapi.Template {
 	var templates []*nomadapi.Template
-	
+
 	// Only add registry credentials template if path is provided and not empty
 	if job.Config.RegistryCredentialsPath != "" {
 		registryTemplate := &nomadapi.Template{
@@ -1082,14 +1139,14 @@ export REGISTRY_PASSWORD="{{ .Data.data.password }}"
 		}
 		templates = append(templates, registryTemplate)
 	}
-	
+
 	return templates
 }
 
 // cleanupTemplates creates Vault templates for the cleanup phase (only registry credentials if needed)
 func cleanupTemplates(job *types.Job) []*nomadapi.Template {
 	var templates []*nomadapi.Template
-	
+
 	// Only add registry credentials template if path is provided and not empty
 	if job.Config.RegistryCredentialsPath != "" {
 		registryTemplate := &nomadapi.Template{
@@ -1104,7 +1161,7 @@ export REGISTRY_PASSWORD="{{ .Data.data.password }}"
 		}
 		templates = append(templates, registryTemplate)
 	}
-	
+
 	return templates
 }
 
@@ -1123,21 +1180,21 @@ func registryHost(imageName string) string {
 // Automatically sets NVIDIA_VISIBLE_DEVICES="all" when gpu_required=true unless user specified it
 func (nc *Client) buildTestEnv(job *types.Job) map[string]string {
 	env := make(map[string]string)
-	
+
 	// Copy user-provided environment variables
 	if job.Config.Test != nil && job.Config.Test.Env != nil {
 		for k, v := range job.Config.Test.Env {
 			env[k] = v
 		}
 	}
-	
+
 	// Auto-set NVIDIA_VISIBLE_DEVICES if GPU is required and user didn't specify it
 	if job.Config.Test != nil && job.Config.Test.GPURequired {
 		if _, exists := env["NVIDIA_VISIBLE_DEVICES"]; !exists {
 			env["NVIDIA_VISIBLE_DEVICES"] = "all"
 		}
 	}
-	
+
 	return env
 }
 
@@ -1258,7 +1315,6 @@ func (nc *Client) buildTestResources(job *types.Job, cpu, memory, disk int) *nom
 
 	return resources
 }
-
 
 // createPruneStorageJobSpec creates a Nomad job specification for pruning buildah storage cache
 func (nc *Client) createPruneStorageJobSpec(req *types.PruneStorageRequest, pruneJobID string) *nomadapi.Job {
@@ -1424,10 +1480,10 @@ func (nc *Client) createPruneStorageJobSpec(req *types.PruneStorageRequest, prun
 		Region:      stringPtr(nc.config.Nomad.Region),
 		Datacenters: nc.config.Nomad.Datacenters,
 		Meta: map[string]string{
-			"operation":  "prune-storage",
-			"dry_run":    fmt.Sprintf("%t", req.DryRun),
-			"all":        fmt.Sprintf("%t", req.All),
-			"all_nodes":  fmt.Sprintf("%t", req.AllNodes),
+			"operation": "prune-storage",
+			"dry_run":   fmt.Sprintf("%t", req.DryRun),
+			"all":       fmt.Sprintf("%t", req.All),
+			"all_nodes": fmt.Sprintf("%t", req.AllNodes),
 		},
 		TaskGroups: []*nomadapi.TaskGroup{
 			{

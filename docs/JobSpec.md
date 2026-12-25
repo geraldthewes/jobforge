@@ -6,9 +6,17 @@ This document describes the complete job configuration schema for the Nomad Buil
 
 Job configurations can be provided in either **JSON** or **YAML** format. The CLI tool supports YAML with a two-file approach (global + per-build), while the JSON-RPC APIs accept either format.
 
+## Job kind
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `kind` | string | `build` | `build` runs the build/test/publish pipeline. `agent` runs the coding-agent pipeline. |
+
+Build jobs use the required fields below. Agent jobs require `owner`, `repo_url`, `git_ref`, `agent`, `review`, and `output` instead of `dockerfile_path`, `image_name`, and `registry_url`.
+
 ## Required Fields
 
-These fields **must** be provided in every job configuration:
+These fields **must** be provided in every **build** job:
 
 | Field | Type | Description | Example |
 |-------|------|-------------|---------|
@@ -502,6 +510,8 @@ Configure HTTP webhooks for build notifications:
 | `webhook_on_failure` | boolean | `true` | Send webhook on failure |
 | `webhook_headers` | map[string]string | - | Custom HTTP headers |
 
+Status and history responses show `[REDACTED]` instead of `webhook_secret` and the values of `webhook_headers`. The job record in Consul keeps the real values, because the service signs and sends webhooks from it. Fill them in again before you resubmit a config copied from a response.
+
 #### Webhook Payload Format
 
 When a webhook is triggered, the service sends an HTTP POST request with the following characteristics:
@@ -614,6 +624,95 @@ Webhooks are sent for these events (configurable via `webhook_on_success`/`webho
 - Failed webhooks are retried up to 3 times
 - Exponential backoff between retries (1s, 2s, 3s)
 - 30-second timeout per request
+
+## Agent jobs
+
+An agent job is one Nomad batch allocation. The container is unprivileged (`privileged: false`) and does not mount a Docker socket. Tests the agent runs must not need Docker.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `agent.task` | string | - | Task text. Set this or `agent.task_path`, not both. |
+| `agent.task_path` | string | - | Path inside the repo whose contents are the task. |
+| `agent.image` | string | - | Agent image. Build and push it with `make agent-push`; see `deploy/agent/Dockerfile`. |
+| `agent.cli` | string | `opencode` | Built-in command is opencode. Another CLI requires `agent.command_template`. |
+| `agent.model` | string | - | Passed as `opencode run --model`. The agent image has two local models, `large/large` (used when this is empty) and `fast/fast`. |
+| `agent.command_template` | string | - | Shell command (`bash -c`) that replaces the implement step. `$TASK_FILE`, `$REPO`, and `$AGENT_MODEL` are set. |
+| `agent.vault_policies` | array[string] | - | Nomad Vault policies for the agent task. Required when `agent.vault_secrets` is set. The secrets must be readable by the Vault role `nomad-workloads`, which the task uses. `nomad-build-service` covers `secret/data/git/*` and `secret/data/build/*`. |
+| `agent.vault_secrets` | array[VaultSecret] | - | Git tokens and any LLM key, injected as environment variables. |
+| `agent.timeout` | duration | `60m` | Overall deadline. Zero uses this default. A negative value is rejected. The monitor kills the job when the deadline passes. |
+| `agent.step_timeout` | duration | `20m` | Per-step GNU `timeout` around clone, opencode, review, push, and the pull-request call. Zero uses this default. The runner receives the value as whole seconds. |
+| `agent.resource_limits` | object | 2000 CPU / 4096 MB / 20480 MB | CPU MHz, memory MB, disk MB. |
+| `agent.follow_up_build.enabled` | bool | `false` | After a successful agent run, submit a build job on the pushed branch. Skipped when the last review verdict is `Changes required`. |
+| `agent.follow_up_build.dockerfile_path` | string | `Dockerfile` | Skipped when this file is absent from the checkout. |
+| `agent.follow_up_build.dockerfile_context` | string | - | Build context relative to the repository root. |
+| `agent.follow_up_build.image_name` | string | - | Required when follow-up is enabled. |
+| `agent.follow_up_build.registry_url` | string | - | Required when follow-up is enabled. |
+| `agent.follow_up_build.registry_credentials_path` | string | job `registry_credentials_path` | Vault path for registry credentials. Falls back to the job-level path. |
+| `agent.follow_up_build.image_tags` | array[string] | job id | Extra tags for the follow-up build. The job id is always a tag. Avoid `latest`: the branch has not been merged. |
+| `agent.follow_up_build.build_timeout` | duration | service default | `build_timeout` of the follow-up job. Like every build timeout, it is recorded but not enforced yet. |
+| `agent.follow_up_build.test` | TestConfig | - | Test phase of the follow-up build. |
+| `review.connection` | object | - | Optional. When omitted, the review uses the image's [sourced-review.json](../deploy/agent/sourced-review.json): the local `large` and `fast` models, no API key. When set, `provider`, `model` and `credential_env` are required. |
+| `review.connection.provider` | string | - | `anthropic`, `openai`, or `bedrock`. |
+| `review.connection.model` | string | - | Model passed to `sourced-review configure`. |
+| `review.connection.credential_env` | string | - | Environment variable that holds the review credential. |
+| `review.connection.base_url` | string | - | Optional provider base URL. |
+| `review.base` | string | - | When set, this branch wins over `output.base_branch` for the fetch base, `sourced-review --base`, and the pull-request base. |
+| `review.check` | string | `local` | `local` or `prefer-ci`. Passed to `sourced-review run --check`. |
+| `review.max_iterations` | int | `2` | Review/fix rounds. |
+| `review.on_insufficient_evidence` | string | `fail` | `fail` stops the job without pushing, so the work is lost. `warn` pushes and opens the pull request with that verdict; a follow-up build still runs if enabled. Both log the evidence gaps. |
+| `review.fix_on.dispositions` | array[string] | `["confirmed"]` | Dispositions sent back to the agent. |
+| `review.fix_on.severities` | array[string] | `["critical","high"]` | Severities that qualify a finding. |
+| `review.fix_on.blocks_merge` | bool | `true` | Also qualify findings with `blocks_merge: true`. |
+| `review.catalog_root` | string | `/opt/sourced-review` | `sourced-review configure --catalog-root`. The directory that contains `catalog/catalog.yaml`. |
+| `output.provider` | string | - | `github` or `gitea`. |
+| `output.api_url` | string | `https://api.github.com` | Required for Gitea (server root, for example `https://gitea.example.com`). |
+| `output.branch_prefix` | string | `agent/` | Prefix for `agent/jobforge-<id>`. |
+| `output.base_branch` | string | `git_ref` | Fetch, review, and pull-request base when `review.base` is empty. |
+| `output.open_pr` | bool | `true` | Open a pull request after pushing. |
+| `output.token_env` | string | `GH_TOKEN` or `GITEA_TOKEN` | Environment variable that holds the git token. |
+
+The agent container is a trust boundary. It receives the git token, and any model credential the job adds, in its environment so it can clone, push, and call the model. Use a short-lived token that can push and open pull requests only on the repositories this job is allowed to change.
+
+The runner decides the review outcome from the JSON `verdict`, not the process exit code. `Ready` and `Ready with warnings` stop the loop. `Changes required` extracts confirmed findings that block merge or are critical/high (see `fix_on`) and asks opencode to fix them or explain the exception in `.jobforge-fix-notes.md`. That file is never committed; its text goes into the pull request description. When the last allowed review still says `Changes required`, the branch is pushed and the pull request is opened for a person to look at, but no follow-up build runs. `Insufficient evidence` fails or warns according to `on_insufficient_evidence`.
+
+Before opencode edits the tree, the runner executes `sourced-review catalog trust --repo /work/repo` on the clean checkout. A repository without `.sourced-review/catalog.yaml` skips that step and is reviewed with the central catalog only. The runner also sets `XDG_DATA_HOME=/alloc/sr`, and adds `knowledge/reviews/` to `.git/info/exclude`.
+
+The pull request title is `jobforge: ` followed by the first non-empty line of the task. `repo_url` must be an `http(s)` URL without credentials. `git_credentials_path` secrets may contain `username`, `password`, `token`, and `ssh_key`; absent fields are ignored, and a `token` wins over a `password`. Nomad passes them to the agent container as `GIT_USERNAME`, `GIT_PASSWORD`, `GIT_TOKEN`, and `GIT_SSH_KEY`; the rendered secret files are readable by root only.
+
+Agent jobs count toward the per-owner limit (`MAX_CONCURRENT_BUILDS_PER_OWNER`) while they are `AGENT_RUNNING` or `REVIEWING`.
+
+Pull requests are opened with the host REST API (`Authorization: Bearer` for GitHub, `Authorization: token` for Gitea). `gh` and `tea` are installed in the agent image for operators; the runner itself uses `curl` so the call matches the tested `internal/githost` helper.
+
+Opencode is invoked as `opencode run --standalone --auto`, with `--model` when `agent.model` is set and `--file` pointing at the task. `--auto` approves permissions that are not explicitly denied, which a headless run needs in order to edit files. The image's [opencode.json](../deploy/agent/opencode.json) enables only the local `large` and `fast` models, which need no API key. To use another provider, change that file and rebuild the image.
+
+A review on the local models can take longer than the default 20 minute `agent.step_timeout`, even for a small change. The sample below allows 40 minutes per step.
+
+Statuses added for this pipeline are `AGENT_RUNNING` and `REVIEWING`. The stored result has `branch`, `pr_url`, `verdict`, `iterations`, `findings_count`, and `status`. Webhook events are `agent.completed` and `agent.failed`.
+
+```yaml
+kind: agent
+owner: factory
+repo_url: https://github.com/example/service.git
+git_ref: main
+agent:
+  task: "Add a health endpoint and unit tests."
+  image: registry.cluster:5000/jobforge-agent:latest
+  timeout: 120m
+  step_timeout: 40m
+  vault_policies: ["nomad-build-service"]
+  vault_secrets:
+    - path: secret/data/git/github
+      fields:
+        token: GH_TOKEN
+review:
+  check: local
+  on_insufficient_evidence: warn
+output:
+  provider: github
+  base_branch: main
+```
+
+For Gitea, set `output.provider: gitea` and `output.api_url` to the server root. Map the token into `GITEA_TOKEN` (the default `output.token_env`).
 
 ## Complete Examples
 

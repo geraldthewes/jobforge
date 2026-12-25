@@ -1,8 +1,8 @@
 name: CI
 
-# Unit tests and lint only. Images are built and deployed locally with
-# `make docker-push` and `make nomad-restart`; test/integration runs against
-# the deployed service.
+# Unit tests, lint and a check that the agent image builds. Images are built for
+# use and deployed locally with `make docker-push`, `make agent-push` and
+# `make nomad-restart`; test/integration runs against the deployed service.
 on:
   push:
     branches: [ main ]
@@ -27,7 +27,18 @@ jobs:
       run: go mod download
 
     - name: Run tests
-      run: go test -race ./cmd/... ./internal/... ./pkg/... ./test/unit/...
+      run: >-
+        go test -race -coverprofile=coverage.out -coverpkg=./cmd/...,./internal/...,./pkg/...
+        ./cmd/... ./internal/... ./pkg/... ./test/unit/...
+
+    # The minimum is just below the measured total. Raise it when coverage grows.
+    - name: Check coverage
+      env:
+        MIN_COVERAGE: "28.0"
+      run: |
+        total=$(go tool cover -func=coverage.out | awk '$1 == "total:" { sub("%", "", $NF); print $NF }')
+        echo "Total coverage: ${total}% (minimum ${MIN_COVERAGE}%)"
+        awk -v total="$total" -v min="$MIN_COVERAGE" 'BEGIN { exit !(total != "" && total + 0 >= min + 0) }'
 
     # Includes the gosec security scan. Older findings on main are not reported.
     - name: Run linter
@@ -36,3 +47,30 @@ jobs:
         version: v2.16.0
         args: --timeout 5m
         only-new-issues: true
+
+  # sourced-review is a private repository, so an empty package stands in for it.
+  # This finds broken instructions and missing packages, but not a sourced-review
+  # that fails to install. Issue #9 covers the full build.
+  agent-image:
+    name: Build Agent Image
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Create the build context
+      run: |
+        mkdir -p agent-context/sourced-review/catalog
+        cp deploy/agent/opencode.json deploy/agent/sourced-review.json agent-context/
+        touch agent-context/sourced-review/catalog/catalog.yaml
+        cat > agent-context/sourced-review/pyproject.toml << 'EOF'
+        [project]
+        name = "sourced-review"
+        version = "0"
+        [tool.setuptools]
+        packages = []
+        EOF
+
+    - name: Build the image
+      run: docker build -f deploy/agent/Dockerfile -t jobforge-agent:ci agent-context

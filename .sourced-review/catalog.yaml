@@ -54,8 +54,3 @@ checks:
       workflow: .github/workflows/ci.yml
       job: Test and Lint
       steps: [Run linter]
-  - id: integration-tests
-    scope: ["**/*.go", go.mod, go.sum]
-    required: false
-    covers: ["test/integration/*_test.go"]
-    coverage_inputs: {}
