@@ -17,7 +17,9 @@ func TestHandleGetLogsPhase(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(got); err != nil {
 			t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
 		}
-		_ = json.NewEncoder(w).Encode(types.GetLogsResponse{JobID: got.JobID})
+		if err := json.NewEncoder(w).Encode(types.GetLogsResponse{JobID: got.JobID}); err != nil {
+			t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
+		}
 	}))
 	defer ts.Close()
 	c := client.NewClient(ts.URL)
