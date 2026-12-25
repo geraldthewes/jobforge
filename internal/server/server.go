@@ -198,15 +198,16 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log full request details at debug level
-	if s.logger.Level >= logrus.DebugLevel {
-		reqJSON, _ := json.MarshalIndent(req, "", "  ")
-		s.logger.WithFields(map[string]interface{}{
-			"endpoint":    "submitJob",
-			"remote_addr": r.RemoteAddr,
-			"request":     string(reqJSON),
-		}).Debug("Submit job request details")
-	}
+	// Log only these fields: the request can carry webhook_secret, webhook
+	// headers and a repo_url with credentials.
+	s.logger.WithFields(map[string]interface{}{
+		"endpoint":    "submitJob",
+		"remote_addr": r.RemoteAddr,
+		"kind":        req.JobConfig.Kind,
+		"owner":       req.JobConfig.Owner,
+		"git_ref":     req.JobConfig.GitRef,
+		"image_name":  req.JobConfig.ImageName,
+	}).Debug("Submit job request details")
 
 	// Validate required fields
 	if err := validateJobConfig(&req.JobConfig); err != nil {
