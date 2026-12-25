@@ -26,7 +26,7 @@ import (
 
 const (
 	defaultServiceURL = "http://localhost:8080"
-	usage = `jobforge - CLI client for JobForge Build Service
+	usage             = `jobforge - CLI client for JobForge Build Service
 
 USAGE:
   jobforge [global-flags] <command> [command-args...]

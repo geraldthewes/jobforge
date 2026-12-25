@@ -57,7 +57,7 @@ func TestBuildWorkflow(t *testing.T) {
 
 	// Generate unique test identifier to avoid registry conflicts
 	testID := fmt.Sprintf("test-%d", time.Now().Unix())
-	
+
 	// Step 1: Discover service URL via Consul
 	t.Log("Discovering nomad-build-service via Consul...")
 	serviceURL, err := discoverServiceURL()
@@ -115,7 +115,7 @@ func TestBuildWorkflow(t *testing.T) {
 		result.BuildLogs = logs.Build
 		result.TestLogs = logs.Test
 	}
-	
+
 	// Get job status for metrics
 	t.Log("Retrieving job metrics...")
 	status, err := getJobStatus(serviceURL, jobID)
@@ -125,11 +125,11 @@ func TestBuildWorkflow(t *testing.T) {
 	} else {
 		metrics = &status.Metrics
 	}
-		
+
 	// If job failed, print the logs to help with debugging
 	if finalStatus == types.StatusFailed {
 		t.Log("=== JOB FAILED - DISPLAYING AVAILABLE LOGS ===")
-		
+
 		if len(result.BuildLogs) > 0 {
 			t.Log("=== BUILD LOGS ===")
 			for _, line := range result.BuildLogs {
@@ -138,7 +138,7 @@ func TestBuildWorkflow(t *testing.T) {
 		} else {
 			t.Log("No build logs available from service API")
 		}
-		
+
 		if len(result.TestLogs) > 0 {
 			t.Log("=== TEST LOGS ===")
 			for _, line := range result.TestLogs {
@@ -152,20 +152,20 @@ func TestBuildWorkflow(t *testing.T) {
 
 	// Step 5: Determine success/failure and calculate durations
 	endTime := time.Now()
-	
+
 	// Check if build succeeded by looking for success indicators in build logs
 	buildSucceeded := false
 	if len(result.BuildLogs) > 0 {
 		for _, line := range result.BuildLogs {
-			if strings.Contains(line, "Build completed successfully") || 
-			   strings.Contains(line, "Successfully tagged") {
+			if strings.Contains(line, "Build completed successfully") ||
+				strings.Contains(line, "Successfully tagged") {
 				buildSucceeded = true
 				break
 			}
 		}
 	}
 	result.BuildSuccess = buildSucceeded
-	
+
 	// Check if test succeeded - test logs should not contain errors and job should succeed
 	testSucceeded := false
 	if len(result.TestLogs) > 0 && finalStatus == types.StatusSucceeded {
@@ -179,10 +179,10 @@ func TestBuildWorkflow(t *testing.T) {
 		}
 	}
 	result.TestSuccess = testSucceeded
-	
+
 	result.Timestamp["job_end"] = endTime.UTC().Format(time.RFC3339)
 	result.Duration["total"] = time.Since(startTime).String()
-	
+
 	// Get detailed timing from job metrics if available
 	if metrics != nil {
 		if metrics.JobStart != nil {
@@ -209,7 +209,7 @@ func TestBuildWorkflow(t *testing.T) {
 		if metrics.JobEnd != nil {
 			result.Timestamp["job_end"] = metrics.JobEnd.Format(time.RFC3339)
 		}
-		
+
 		if metrics.BuildDuration > 0 {
 			result.Duration["build"] = metrics.BuildDuration.String()
 		}
@@ -366,7 +366,7 @@ func TestBuildWorkflowWithEnv(t *testing.T) {
 	if len(result.BuildLogs) > 0 {
 		for _, line := range result.BuildLogs {
 			if strings.Contains(line, "Build completed successfully") ||
-			   strings.Contains(line, "Successfully tagged") {
+				strings.Contains(line, "Successfully tagged") {
 				buildSucceeded = true
 				break
 			}
@@ -508,7 +508,7 @@ func TestBuildWorkflowNoTests(t *testing.T) {
 		result.BuildLogs = logs.Build
 		result.TestLogs = logs.Test
 	}
-	
+
 	// Get job status for metrics
 	t.Log("Retrieving job metrics...")
 	status, err := getJobStatus(serviceURL, jobID)
@@ -518,11 +518,11 @@ func TestBuildWorkflowNoTests(t *testing.T) {
 	} else {
 		metrics = &status.Metrics
 	}
-		
+
 	// If job failed, print the logs to help with debugging
 	if finalStatus == types.StatusFailed {
 		t.Log("=== JOB FAILED - DISPLAYING AVAILABLE LOGS ===")
-		
+
 		if len(result.BuildLogs) > 0 {
 			t.Log("=== BUILD LOGS ===")
 			for _, line := range result.BuildLogs {
@@ -536,37 +536,37 @@ func TestBuildWorkflowNoTests(t *testing.T) {
 
 	// Step 5: Verify optimization worked
 	endTime := time.Now()
-	
+
 	// Check that build succeeded
 	buildSucceeded := false
 	if len(result.BuildLogs) > 0 {
 		for _, line := range result.BuildLogs {
-			if strings.Contains(line, "Build completed successfully") || 
-			   strings.Contains(line, "Successfully tagged") {
+			if strings.Contains(line, "Build completed successfully") ||
+				strings.Contains(line, "Successfully tagged") {
 				buildSucceeded = true
 				break
 			}
 		}
 	}
 	result.BuildSuccess = buildSucceeded
-	
+
 	// Verify no test phase occurred (optimization check)
 	testPhaseSkipped := true
 	if len(result.TestLogs) > 0 {
 		testPhaseSkipped = false
 		t.Log("Warning: Test logs found even though no tests were configured")
 	}
-	
+
 	// Check that no test jobs were created
 	noTestJobs := true
 	if metrics != nil && metrics.TestStart != nil {
 		noTestJobs = false
 		t.Log("Warning: Test metrics found even though no tests were configured")
 	}
-	
+
 	result.Timestamp["job_end"] = endTime.UTC().Format(time.RFC3339)
 	result.Duration["total"] = time.Since(startTime).String()
-	
+
 	// Get detailed timing from job metrics if available
 	if metrics != nil {
 		if metrics.JobStart != nil {
@@ -581,7 +581,7 @@ func TestBuildWorkflowNoTests(t *testing.T) {
 		if metrics.JobEnd != nil {
 			result.Timestamp["job_end"] = metrics.JobEnd.Format(time.RFC3339)
 		}
-		
+
 		if metrics.BuildDuration > 0 {
 			result.Duration["build"] = metrics.BuildDuration.String()
 		}
@@ -606,13 +606,13 @@ func TestBuildWorkflowNoTests(t *testing.T) {
 	assert.True(t, buildSucceeded, "Build should succeed")
 	assert.True(t, testPhaseSkipped, "Test phase should be skipped when no tests configured")
 	assert.True(t, noTestJobs, "No test jobs should be created when no tests configured")
-	
+
 	// Verify build logs contain evidence of direct push to final image tags
 	if len(result.BuildLogs) > 0 {
 		foundDirectPush := false
 		for _, line := range result.BuildLogs {
 			if strings.Contains(line, "Push directly to final image tags") ||
-			   strings.Contains(line, fmt.Sprintf("registry.cluster:5000/%s/hello-world-%s:", testID, testID)) {
+				strings.Contains(line, fmt.Sprintf("registry.cluster:5000/%s/hello-world-%s:", testID, testID)) {
 				foundDirectPush = true
 				break
 			}
@@ -674,8 +674,8 @@ func TestBuildWorkflowGPU(t *testing.T) {
 		RegistryURL:    fmt.Sprintf("registry.cluster:5000/%s", testID),
 		Test: &types.TestConfig{
 			EntryPoint:  true,
-			GPURequired: true,  // Enable GPU runtime
-			GPUCount:    1,     // Allocate 1 GPU
+			GPURequired: true, // Enable GPU runtime
+			GPUCount:    1,    // Allocate 1 GPU
 			Env: map[string]string{
 				"NVIDIA_VISIBLE_DEVICES": "all",
 				"TEST_MODE":              "gpu",
@@ -916,11 +916,11 @@ func TestWebhookNotifications(t *testing.T) {
 	t.Logf("Webhook receiver listening at: %s", webhookURL)
 	t.Logf("Service at: %s", serviceURL)
 	t.Logf("Selected local IP: %s (set WEBHOOK_TEST_IP to override)", localIP)
-	
+
 	// Submit build job with webhook configuration
 	t.Log("Submitting build job with webhook configuration...")
 	testID := fmt.Sprintf("webhook-test-%d", time.Now().Unix())
-	
+
 	// Need to import types package
 	jobConfig := types.JobConfig{
 		Owner:          "test",
@@ -942,13 +942,13 @@ func TestWebhookNotifications(t *testing.T) {
 			"Authorization": "Bearer test-token",
 		},
 	}
-	
+
 	jobID, err := submitJob(serviceURL, jobConfig)
 	if err != nil {
 		t.Fatalf("Failed to submit job: %v", err)
 	}
 	t.Logf("Job submitted with ID: %s (testID: %s)", jobID, testID)
-	
+
 	// Monitor job until completion
 	t.Log("Monitoring job progress...")
 	finalStatus, err := monitorJobUntilComplete(serviceURL, jobID, 60*time.Second)
@@ -956,24 +956,24 @@ func TestWebhookNotifications(t *testing.T) {
 		t.Fatalf("Error monitoring job: %v", err)
 	}
 	t.Logf("Job completed with status: %s", finalStatus)
-	
+
 	// Wait a bit longer after job completion for final webhook event
 	t.Log("Waiting additional time for final webhook events...")
 	time.Sleep(10 * time.Second)
-	
+
 	// Analyze received events
 	events := receiver.GetEvents()
 	t.Logf("Received %d webhook events total", len(events))
-	
+
 	// Log all received events with detailed information
 	for i, event := range events {
-		t.Logf("Event %d: status=%s phase=%s timestamp=%s", 
-			i+1, 
-			event.Payload["status"], 
+		t.Logf("Event %d: status=%s phase=%s timestamp=%s",
+			i+1,
+			event.Payload["status"],
 			event.Payload["phase"],
 			event.Payload["timestamp"])
 	}
-	
+
 	// Validate webhook events
 	foundJobComplete := false
 	for i, event := range events {
@@ -981,58 +981,58 @@ func TestWebhookNotifications(t *testing.T) {
 		if event.Payload["job_id"] != jobID {
 			t.Errorf("Event %d: Expected job_id %s, got %s", i+1, jobID, event.Payload["job_id"])
 		}
-		
+
 		if event.Payload["owner"] != "test" {
 			t.Errorf("Event %d: Expected owner 'test', got %s", i+1, event.Payload["owner"])
 		}
-		
+
 		// Validate custom headers
 		if event.Headers["X-Test-Id"] != testID {
 			t.Errorf("Event %d: Expected X-Test-ID header %s, got %s", i+1, testID, event.Headers["X-Test-Id"])
 		}
-		
+
 		if event.Headers["Authorization"] != "Bearer test-token" {
 			t.Errorf("Event %d: Expected Authorization header, got %s", i+1, event.Headers["Authorization"])
 		}
-		
+
 		// Validate HMAC signature
 		if event.Signature == "" {
 			t.Errorf("Event %d: Missing webhook signature", i+1)
 		} else if !strings.HasPrefix(event.Signature, "sha256=") {
 			t.Errorf("Event %d: Invalid signature format: %s", i+1, event.Signature)
 		}
-		
+
 		// Check for job completion event
 		if event.Payload["status"] == "SUCCEEDED" {
 			foundJobComplete = true
 			t.Logf("Event %d: Found job completion event!", i+1)
-			
+
 			// Validate completion event has duration
 			if event.Payload["duration"] == nil {
 				t.Errorf("Event %d: Job completion event missing duration", i+1)
 			}
-			
+
 			// Validate logs and metrics are included
 			if event.Payload["logs"] == nil {
 				t.Errorf("Event %d: Job completion event missing logs", i+1)
 			}
-			
+
 			if event.Payload["metrics"] == nil {
 				t.Errorf("Event %d: Job completion event missing metrics", i+1)
 			}
 		}
 	}
-	
+
 	// Ensure we got the job completion event
 	if !foundJobComplete {
 		t.Error("Did not receive job completion webhook event")
 	}
-	
+
 	// Validate that job succeeded
 	if finalStatus != "SUCCEEDED" {
 		t.Errorf("Expected job to succeed, got status: %s", finalStatus)
 	}
-	
+
 	t.Log("=== WEBHOOK TEST SUMMARY ===")
 	if foundJobComplete {
 		t.Logf("Status: PASSED")
@@ -1260,10 +1260,10 @@ type WebhookReceiver struct {
 }
 
 type WebhookEvent struct {
-	Timestamp time.Time                `json:"timestamp"`
-	Headers   map[string]string        `json:"headers"`
-	Payload   map[string]interface{}   `json:"payload"`
-	Signature string                   `json:"signature"`
+	Timestamp time.Time              `json:"timestamp"`
+	Headers   map[string]string      `json:"headers"`
+	Payload   map[string]interface{} `json:"payload"`
+	Signature string                 `json:"signature"`
 }
 
 // NewWebhookReceiver creates a new webhook receiver for testing
@@ -1271,15 +1271,15 @@ func NewWebhookReceiver(port int) *WebhookReceiver {
 	receiver := &WebhookReceiver{
 		Events: make([]WebhookEvent, 0),
 	}
-	
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/webhook", receiver.handleWebhook)
-	
+
 	receiver.server = &http.Server{
 		Addr:    fmt.Sprintf(":%d", port),
 		Handler: mux,
 	}
-	
+
 	return receiver
 }
 
@@ -1290,7 +1290,7 @@ func (wr *WebhookReceiver) Start() error {
 			fmt.Printf("Webhook server error: %v\n", err)
 		}
 	}()
-	
+
 	// Wait for server to start
 	time.Sleep(100 * time.Millisecond)
 	return nil
@@ -1309,21 +1309,21 @@ func (wr *WebhookReceiver) handleWebhook(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
+
 	// Read body
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "Failed to read body", http.StatusBadRequest)
 		return
 	}
-	
+
 	// Parse payload
 	var payload map[string]interface{}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return
 	}
-	
+
 	// Extract headers
 	headers := make(map[string]string)
 	for key, values := range r.Header {
@@ -1331,7 +1331,7 @@ func (wr *WebhookReceiver) handleWebhook(w http.ResponseWriter, r *http.Request)
 			headers[key] = values[0]
 		}
 	}
-	
+
 	// Create event
 	event := WebhookEvent{
 		Timestamp: time.Now(),
@@ -1339,14 +1339,14 @@ func (wr *WebhookReceiver) handleWebhook(w http.ResponseWriter, r *http.Request)
 		Payload:   payload,
 		Signature: headers["X-Webhook-Signature"],
 	}
-	
+
 	// Store event
 	wr.mutex.Lock()
 	wr.Events = append(wr.Events, event)
 	wr.mutex.Unlock()
-	
+
 	fmt.Printf("Webhook received: %s at %s\n", payload["status"], event.Timestamp.Format(time.RFC3339))
-	
+
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
 }
@@ -1355,7 +1355,7 @@ func (wr *WebhookReceiver) handleWebhook(w http.ResponseWriter, r *http.Request)
 func (wr *WebhookReceiver) GetEvents() []WebhookEvent {
 	wr.mutex.Lock()
 	defer wr.mutex.Unlock()
-	
+
 	events := make([]WebhookEvent, len(wr.Events))
 	copy(events, wr.Events)
 	return events
@@ -1368,11 +1368,11 @@ func (wr *WebhookReceiver) WaitForEvents(minEvents int, timeout time.Duration) e
 		if len(wr.GetEvents()) >= minEvents {
 			return nil
 		}
-		
+
 		if time.Since(start) > timeout {
 			return fmt.Errorf("timeout waiting for %d events, got %d", minEvents, len(wr.GetEvents()))
 		}
-		
+
 		time.Sleep(100 * time.Millisecond)
 	}
 }
