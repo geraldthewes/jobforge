@@ -12,7 +12,7 @@ Jobforge can build, test, and publish an image, but it cannot run a coding agent
 
 ## Impact
 - Affected specs: agent-pipeline, nomad-build-service
-- Affected code: `pkg/types`, `internal/nomad`, `internal/server`, `deploy/agent`, `examples/agent-job.yaml`
+- Affected code: `pkg/types`, `internal/githost`, `internal/nomad`, `internal/server`, `deploy/agent`, `examples/agent-job.yaml`
 
 ## Approval
 Approved by Gerald on 2026-12-25, after implementation.
