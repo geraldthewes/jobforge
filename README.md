@@ -1700,7 +1700,7 @@ Developer Machine:
 Nomad Cluster: 10.0.1.x network
 
 Webhook Test Flow:
-Service (10.0.1.16) → VPN Bridge → Test Receiver (10.0.6.17:8889)
+Service (10.0.1.16) → VPN Bridge → Test Receiver (10.0.6.17, a free port)
 ```
 
 #### What the Test Validates

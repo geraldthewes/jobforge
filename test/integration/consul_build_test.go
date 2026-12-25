@@ -902,7 +902,7 @@ func TestWebhookNotifications(t *testing.T) {
 	}
 
 	// Start webhook receiver
-	receiver := NewWebhookReceiver(8889)
+	receiver := NewWebhookReceiver()
 	if err := receiver.Start(); err != nil {
 		t.Fatalf("Failed to start webhook receiver: %v", err)
 	}
@@ -922,7 +922,7 @@ func TestWebhookNotifications(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to get local IP: %v", err)
 	}
-	webhookURL := fmt.Sprintf("http://%s:8889/webhook", localIP)
+	webhookURL := fmt.Sprintf("http://%s:%d/webhook", localIP, receiver.Port())
 
 	t.Logf("Webhook receiver listening at: %s", webhookURL)
 	t.Logf("Service at: %s", serviceURL)
@@ -1268,6 +1268,7 @@ type WebhookReceiver struct {
 	Events []WebhookEvent `json:"events"`
 	mutex  sync.Mutex
 	server *http.Server
+	port   int
 }
 
 type WebhookEvent struct {
@@ -1278,7 +1279,7 @@ type WebhookEvent struct {
 }
 
 // NewWebhookReceiver creates a new webhook receiver for testing
-func NewWebhookReceiver(port int) *WebhookReceiver {
+func NewWebhookReceiver() *WebhookReceiver {
 	receiver := &WebhookReceiver{
 		Events: make([]WebhookEvent, 0),
 	}
@@ -1286,25 +1287,29 @@ func NewWebhookReceiver(port int) *WebhookReceiver {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/webhook", receiver.handleWebhook)
 
-	receiver.server = &http.Server{
-		Addr:    fmt.Sprintf(":%d", port),
-		Handler: mux,
-	}
+	receiver.server = &http.Server{Handler: mux}
 
 	return receiver
 }
 
-// Start starts the webhook receiver server
+// Start listens on a free port and serves webhooks until Stop
 func (wr *WebhookReceiver) Start() error {
+	listener, err := net.Listen("tcp", ":0")
+	if err != nil {
+		return fmt.Errorf("failed to listen for webhooks: %w", err)
+	}
+	wr.port = listener.Addr().(*net.TCPAddr).Port
 	go func() {
-		if err := wr.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := wr.server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			fmt.Printf("Webhook server error: %v\n", err)
 		}
 	}()
-
-	// Wait for server to start
-	time.Sleep(100 * time.Millisecond)
 	return nil
+}
+
+// Port returns the port the receiver listens on after Start
+func (wr *WebhookReceiver) Port() int {
+	return wr.port
 }
 
 // Stop stops the webhook receiver server
