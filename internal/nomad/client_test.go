@@ -32,7 +32,9 @@ func TestCreateJobRoutesByKind(t *testing.T) {
 			t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
 		}
 		registered = req.Job.ID
-		_ = json.NewEncoder(w).Encode(map[string]string{"EvalID": "eval"})
+		if err := json.NewEncoder(w).Encode(map[string]string{"EvalID": "eval"}); err != nil {
+			t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
+		}
 	}))
 	defer ts.Close()
 	cfg := &config.Config{Nomad: config.NomadConfig{Address: ts.URL, Region: "global", Namespace: "default"}}
