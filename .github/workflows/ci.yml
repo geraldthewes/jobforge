@@ -27,7 +27,18 @@ jobs:
       run: go mod download
 
     - name: Run tests
-      run: go test -race ./cmd/... ./internal/... ./pkg/... ./test/unit/...
+      run: >-
+        go test -race -coverprofile=coverage.out -coverpkg=./cmd/...,./internal/...,./pkg/...
+        ./cmd/... ./internal/... ./pkg/... ./test/unit/...
+
+    # The minimum is just below the measured total. Raise it when coverage grows.
+    - name: Check coverage
+      env:
+        MIN_COVERAGE: "28.0"
+      run: |
+        total=$(go tool cover -func=coverage.out | awk '$1 == "total:" { sub("%", "", $NF); print $NF }')
+        echo "Total coverage: ${total}% (minimum ${MIN_COVERAGE}%)"
+        awk -v total="$total" -v min="$MIN_COVERAGE" 'BEGIN { exit !(total != "" && total + 0 >= min + 0) }'
 
     # Includes the gosec security scan. Older findings on main are not reported.
     - name: Run linter

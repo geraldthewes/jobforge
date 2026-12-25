@@ -1454,7 +1454,7 @@ This installs golangci-lint, gitleaks and govulncheck, and points git at `.githo
 - **pre-commit**: `gofmt` on staged Go files, golangci-lint (including gosec) on changes since `HEAD`, and gitleaks on staged changes. Lint looks at the working tree, so unstaged edits are checked too.
 - **pre-push**: unit tests with `-race` (same packages as CI) and govulncheck.
 
-Skip once with `--no-verify`. CI still runs the unit tests and lint on every pull request.
+Skip once with `--no-verify`. CI still runs the unit tests and lint on every pull request, and fails when total coverage drops below `MIN_COVERAGE` in `.github/workflows/ci.yml`.
 
 `make docker-push` scans the image with Trivy (`make docker-scan`) before pushing, and stops on HIGH or CRITICAL vulnerabilities that have a fix.
 
