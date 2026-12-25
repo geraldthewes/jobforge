@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -138,7 +139,8 @@ run)
   echo '{"state":{"synthesis":{"candidates":[{"disposition":"confirmed","severity":"high"}]}},"gaps":["tests: CI was not checked"]}' > "$REPO/.git/sourced-review/r1/report.json"
   printf '{"id":"r1","verdict":"%s"}' "$VERDICT" ;;
 esac`,
-		"curl": `while [ $# -gt 0 ]; do
+		"curl": `[ -z "$CURL_ARGS" ] || printf '%s\n' "$@" > "$CURL_ARGS"
+while [ $# -gt 0 ]; do
   case "$1" in
     -o) echo '{"html_url":"https://example.test/pull/1"}' > "$2" ;;
     --data) printf '%s' "$2" > "$PAYLOAD" ;;
@@ -158,7 +160,9 @@ printf 201`,
 	if err := os.WriteFile(path("home", ".config", "sourced-review", "config.json"), []byte(`{"marker":"large","catalog_root":"/elsewhere"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	gitconfig := "[url \"" + path("origin.git") + "\"]\n\tinsteadOf = https://x-access-token:test-token@github.com/example/service.git\n"
+	gitconfig := "[url \"" + path("origin.git") + "\"]\n" +
+		"\tinsteadOf = https://x-access-token:test-token@github.com/example/service.git\n" +
+		"\tinsteadOf = https://oauth2:test-token@gitea.example.com/example/service.git\n"
 	if err := os.WriteFile(path("home", ".gitconfig"), []byte(gitconfig), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -257,5 +261,37 @@ func TestRunnerExplainsInsufficientEvidence(t *testing.T) {
 	}
 	if !strings.Contains(payload["body"], "Verdict: Insufficient evidence") {
 		t.Errorf("pull request body does not show the verdict:\n%s", payload["body"])
+	}
+}
+
+func TestRunnerOpensGiteaPullRequest(t *testing.T) {
+	for name, apiURL := range map[string]string{
+		"server_root":    "https://gitea.example.com",
+		"trailing_slash": "https://gitea.example.com/",
+		"api_suffix":     "https://gitea.example.com/api/v1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			argsFile := filepath.Join(t.TempDir(), "curl-args")
+			_, payload, _ := runPipeline(t, "Add a thing", "Ready",
+				"OUTPUT_PROVIDER=gitea", "API_URL="+apiURL, "REPO_URL=https://gitea.example.com/example/service.git",
+				"TOKEN_ENV=GITEA_TOKEN", "GITEA_TOKEN=test-token", "GH_TOKEN=", "CURL_ARGS="+argsFile)
+			raw, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Split(string(raw), "\n")
+			for _, want := range []string{
+				"https://gitea.example.com/api/v1/repos/example/service/pulls",
+				"Authorization: token test-token",
+				"Accept: application/json",
+			} {
+				if !slices.Contains(args, want) {
+					t.Errorf("API_URL=%s: curl arguments %q do not contain %q", apiURL, args, want)
+				}
+			}
+			if payload["base"] != "main" || payload["head"] != "agent/jobforge-job-123" {
+				t.Errorf("API_URL=%s: pull request payload = %q, want base main and head agent/jobforge-job-123", apiURL, payload)
+			}
+		})
 	}
 }
