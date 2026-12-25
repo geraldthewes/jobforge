@@ -14,6 +14,10 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// Without the count, git ignores all GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n.
+	if err := os.Unsetenv("GIT_CONFIG_COUNT"); err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 
