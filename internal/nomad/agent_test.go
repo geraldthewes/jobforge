@@ -3,6 +3,7 @@ package nomad
 import (
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"os/exec"
 	"strings"
 	"testing"
@@ -313,6 +314,94 @@ func TestFollowUpBuildJobConfig(t *testing.T) {
 	cfg, err = FollowUpBuildJobConfig(parent)
 	if err != nil || cfg != nil {
 		t.Fatalf("expected skip when dockerfile is absent, cfg=%+v err=%v", cfg, err)
+	}
+}
+
+func followUpParent() *types.Job {
+	return &types.Job{
+		Config: types.JobConfig{
+			Kind:                    types.JobKindAgent,
+			Owner:                   "factory",
+			RepoURL:                 "https://github.com/example/service.git",
+			GitRef:                  "main",
+			RegistryCredentialsPath: "secret/data/registry",
+			WebhookURL:              "https://hooks.example/jobforge",
+			WebhookSecret:           "hmac-key",
+			WebhookOnSuccess:        true,
+			WebhookOnFailure:        true,
+			WebhookHeaders:          map[string]string{"X-Team": "factory"},
+			Agent:                   &types.AgentConfig{FollowUpBuild: &types.FollowUpBuildConfig{Enabled: true}},
+		},
+		AgentResult: &types.AgentResult{Branch: "agent/jobforge-abc", DockerfilePresent: true},
+	}
+}
+
+func TestFollowUpBuildJobConfigSkips(t *testing.T) {
+	if cfg, err := FollowUpBuildJobConfig(followUpParent()); err != nil || cfg == nil {
+		t.Fatalf("FollowUpBuildJobConfig(unchanged parent) = %+v, %v, want a config", cfg, err)
+	}
+	if cfg, err := FollowUpBuildJobConfig(nil); err != nil || cfg != nil {
+		t.Errorf("FollowUpBuildJobConfig(nil) = %+v, %v, want nil, nil", cfg, err)
+	}
+	for name, change := range map[string]func(*types.Job){
+		"build_job":     func(j *types.Job) { j.Config.Kind = types.JobKindBuild },
+		"no_agent":      func(j *types.Job) { j.Config.Agent = nil },
+		"not_requested": func(j *types.Job) { j.Config.Agent.FollowUpBuild = nil },
+		"disabled":      func(j *types.Job) { j.Config.Agent.FollowUpBuild.Enabled = false },
+		"no_result":     func(j *types.Job) { j.AgentResult = nil },
+		"no_branch":     func(j *types.Job) { j.AgentResult.Branch = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent := followUpParent()
+			change(parent)
+			if cfg, err := FollowUpBuildJobConfig(parent); err != nil || cfg != nil {
+				t.Errorf("FollowUpBuildJobConfig(%s) = %+v, %v, want nil, nil", name, cfg, err)
+			}
+		})
+	}
+}
+
+func TestFollowUpBuildJobConfigCopiesParentSettings(t *testing.T) {
+	parent := followUpParent()
+	timeout := types.FlexibleDuration(25 * time.Minute)
+	parent.Config.Agent.FollowUpBuild.BuildTimeout = &timeout
+	cfg, err := FollowUpBuildJobConfig(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg == nil {
+		t.Fatal("FollowUpBuildJobConfig returned no config")
+	}
+	if cfg.WebhookURL != parent.Config.WebhookURL || cfg.WebhookSecret != parent.Config.WebhookSecret ||
+		!maps.Equal(cfg.WebhookHeaders, parent.Config.WebhookHeaders) {
+		t.Errorf("webhook = %q %q %v, want the parent's %q %q %v", cfg.WebhookURL, cfg.WebhookSecret, cfg.WebhookHeaders,
+			parent.Config.WebhookURL, parent.Config.WebhookSecret, parent.Config.WebhookHeaders)
+	}
+	if !cfg.WebhookOnSuccess || !cfg.WebhookOnFailure {
+		t.Errorf("webhook_on_success = %t, webhook_on_failure = %t, want both true", cfg.WebhookOnSuccess, cfg.WebhookOnFailure)
+	}
+	if cfg.RegistryCredentialsPath != "secret/data/registry" {
+		t.Errorf("registry credentials path = %q, want the parent's secret/data/registry", cfg.RegistryCredentialsPath)
+	}
+	if cfg.BuildTimeout == nil || *cfg.BuildTimeout != 25*time.Minute {
+		t.Errorf("build timeout = %v, want 25m", cfg.BuildTimeout)
+	}
+
+	parent.Config.WebhookOnFailure = false
+	parent.Config.Agent.FollowUpBuild.RegistryCredentialsPath = "secret/data/follow-up"
+	parent.Config.Agent.FollowUpBuild.BuildTimeout = nil
+	cfg, err = FollowUpBuildJobConfig(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.WebhookOnSuccess || cfg.WebhookOnFailure {
+		t.Errorf("webhook_on_success = %t, webhook_on_failure = %t, want true and false", cfg.WebhookOnSuccess, cfg.WebhookOnFailure)
+	}
+	if cfg.RegistryCredentialsPath != "secret/data/follow-up" {
+		t.Errorf("registry credentials path = %q, want the follow-up's own secret/data/follow-up", cfg.RegistryCredentialsPath)
+	}
+	if cfg.BuildTimeout != nil {
+		t.Errorf("build timeout = %v, want nil when unset", *cfg.BuildTimeout)
 	}
 }
 

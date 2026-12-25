@@ -89,6 +89,9 @@ func TestGNUTimeInterval(t *testing.T) {
 		{60 * time.Minute, "3600"},
 		{90 * time.Minute, "5400"},
 		{30 * time.Second, "30"},
+		{0, "0"},
+		{-5 * time.Minute, "0"},
+		{90*time.Second + 500*time.Millisecond, "91"},
 	}
 	for _, tt := range cases {
 		if got := gnuTimeInterval(tt.d); got != tt.want {
