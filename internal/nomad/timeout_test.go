@@ -42,6 +42,33 @@ func TestJobDeadlineAgentDefault(t *testing.T) {
 	}
 }
 
+func TestJobDeadlineFallsBackToCreatedAt(t *testing.T) {
+	now := time.Now()
+	for _, tt := range []struct {
+		name      string
+		startedAt *time.Time
+		createdAt time.Time
+		want      bool
+	}{
+		{"nil_start_old_job", nil, now.Add(-61 * time.Minute), true},
+		{"nil_start_recent_job", nil, now.Add(-5 * time.Minute), false},
+		{"zero_start_old_job", &time.Time{}, now.Add(-61 * time.Minute), true},
+		{"zero_start_recent_job", &time.Time{}, now.Add(-5 * time.Minute), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &types.Job{
+				Status:    types.StatusAgentRunning,
+				CreatedAt: tt.createdAt,
+				StartedAt: tt.startedAt,
+				Config:    types.JobConfig{Kind: types.JobKindAgent, Agent: &types.AgentConfig{}},
+			}
+			if got := JobExceededTimeout(job, now); got != tt.want {
+				t.Errorf("JobExceededTimeout(created %s ago) = %t, want %t", now.Sub(tt.createdAt), got, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildJobHasNoDeadline(t *testing.T) {
 	start := time.Now().Add(-24 * time.Hour)
 	limit := 30 * time.Minute
