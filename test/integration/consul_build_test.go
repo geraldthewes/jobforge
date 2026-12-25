@@ -968,9 +968,11 @@ func TestWebhookNotifications(t *testing.T) {
 	}
 	t.Logf("Job completed with status: %s", finalStatus)
 
-	// Wait a bit longer after job completion for final webhook event
-	t.Log("Waiting additional time for final webhook events...")
-	time.Sleep(10 * time.Second)
+	// The final webhook can arrive after the status changes
+	t.Log("Waiting for the final webhook event...")
+	if err := receiver.WaitForJobStatus(jobID, "SUCCEEDED", 30*time.Second); err != nil {
+		t.Error(err)
+	}
 
 	// Analyze received events
 	events := receiver.GetEvents()
@@ -1377,16 +1379,19 @@ func (wr *WebhookReceiver) GetEvents() []WebhookEvent {
 	return events
 }
 
-// WaitForEvents waits for at least the specified number of webhook events
-func (wr *WebhookReceiver) WaitForEvents(minEvents int, timeout time.Duration) error {
-	start := time.Now()
+// WaitForJobStatus waits for a webhook event that reports the status for the job
+func (wr *WebhookReceiver) WaitForJobStatus(jobID, status string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	for {
-		if len(wr.GetEvents()) >= minEvents {
-			return nil
+		events := wr.GetEvents()
+		for _, event := range events {
+			if event.Payload["job_id"] == jobID && event.Payload["status"] == status {
+				return nil
+			}
 		}
 
-		if time.Since(start) > timeout {
-			return fmt.Errorf("timeout waiting for %d events, got %d", minEvents, len(wr.GetEvents()))
+		if time.Now().After(deadline) {
+			return fmt.Errorf("no %s webhook for job %s within %s, got %d events", status, jobID, timeout, len(events))
 		}
 
 		time.Sleep(100 * time.Millisecond)
