@@ -136,10 +136,7 @@ func (cs *ConsulStorage) RebuildActiveJobIndex() error {
 	for _, jobID := range jobIDs {
 		job, err := cs.GetJob(jobID)
 		if err != nil {
-			cs.logger.WithError(err).WithField("job_id", jobID).Warn("Failed to get job while rebuilding the active index")
-			// Unknown state: keep an entry that exists.
-			unfinished[jobID] = true
-			continue
+			return fmt.Errorf("failed to get job %s while rebuilding the active index: %w", jobID, err)
 		}
 		if job.Status.IsTerminal() {
 			continue

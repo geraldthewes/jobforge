@@ -279,6 +279,18 @@ func TestRebuildActiveJobIndex(t *testing.T) {
 	}
 }
 
+func TestRebuildActiveJobIndexReturnsGetJobError(t *testing.T) {
+	cs, consul := newTestStorage(t)
+	if err := cs.StoreJob(&types.Job{ID: "running", Status: types.StatusReviewing, Config: types.JobConfig{Owner: "factory"}}); err != nil {
+		t.Fatal(err)
+	}
+	key := "test/jobs/running"
+	consul.kv[key] = fakePair{Key: key, Value: []byte("{")}
+	if err := cs.RebuildActiveJobIndex(); err == nil {
+		t.Fatal("RebuildActiveJobIndex() = nil, want an error when a stored job cannot be read")
+	}
+}
+
 func acquireAgentLock(t *testing.T, cs *ConsulStorage, lockKey, jobID string) string {
 	t.Helper()
 	session, err := cs.AcquireLockWithMetadata(lockKey, time.Hour, &types.LockMetadata{JobID: jobID, Owner: "factory", ImageName: "agent"})
