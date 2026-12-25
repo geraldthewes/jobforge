@@ -353,10 +353,8 @@ func (cs *ConsulStorage) SetConfiguration(key, value string) error {
 		return fmt.Errorf("failed to set configuration in Consul: %w", err)
 	}
 
-	cs.logger.WithFields(logrus.Fields{
-		"key":   key,
-		"value": value,
-	}).Debug("Configuration updated in Consul")
+	// The value may be a secret, so only the key is logged.
+	cs.logger.WithField("key", key).Debug("Configuration updated in Consul")
 
 	return nil
 }

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sirupsen/logrus"
 
 	"nomad-mcp-builder/pkg/types"
 )
@@ -189,6 +192,22 @@ func TestGetActiveJobsForOwnerStatuses(t *testing.T) {
 		if _, ok := got["other-"+string(status)]; ok {
 			t.Errorf("GetActiveJobsForOwner(factory) lists the %s job of another owner", status)
 		}
+	}
+}
+
+func TestSetConfigurationDoesNotLogTheValue(t *testing.T) {
+	cs, consul := newTestStorage(t)
+	var logs bytes.Buffer
+	cs.logger.SetOutput(&logs)
+	cs.logger.SetLevel(logrus.DebugLevel)
+	if err := cs.SetConfiguration("api_token", "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(consul.kv["test/config/api_token"].Value); got != "s3cret" {
+		t.Errorf("stored value = %q, want s3cret", got)
+	}
+	if !strings.Contains(logs.String(), "api_token") || strings.Contains(logs.String(), "s3cret") {
+		t.Errorf("log = %q, want the key without the value", logs.String())
 	}
 }
 
