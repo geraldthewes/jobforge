@@ -30,6 +30,7 @@ type fakeConsul struct {
 	mu       sync.Mutex
 	kv       map[string]fakePair
 	sessions int
+	jobReads int // reads of single job records
 }
 
 func (f *fakeConsul) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +85,9 @@ func (f *fakeConsul) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(f.kv, key)
 		reply(true)
 	default:
+		if strings.HasPrefix(key, "test/jobs/") && !r.URL.Query().Has("recurse") {
+			f.jobReads++
+		}
 		pairs := []fakePair{}
 		for k, pair := range f.kv {
 			if k == key || (r.URL.Query().Has("recurse") && strings.HasPrefix(k, key)) {
@@ -185,6 +189,68 @@ func TestGetActiveJobsForOwnerStatuses(t *testing.T) {
 		if _, ok := got["other-"+string(status)]; ok {
 			t.Errorf("GetActiveJobsForOwner(factory) lists the %s job of another owner", status)
 		}
+	}
+}
+
+func activeJobIDs(t *testing.T, cs *ConsulStorage) []string {
+	t.Helper()
+	ids, err := cs.ListActiveJobs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func TestActiveJobIndexSkipsFinishedJobs(t *testing.T) {
+	cs, consul := newTestStorage(t)
+	for id, owner := range map[string]string{"running": "factory", "finished": "factory", "deleted": "factory", "other": "other"} {
+		if err := cs.StoreJob(&types.Job{ID: id, Status: types.StatusAgentRunning, Config: types.JobConfig{Owner: owner}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cs.UpdateJob(&types.Job{ID: "finished", Status: types.StatusSucceeded, Config: types.JobConfig{Owner: "factory"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.DeleteJob("deleted"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := activeJobIDs(t, cs), []string{"other", "running"}; !slices.Equal(got, want) {
+		t.Errorf("ListActiveJobs() = %q, want %q", got, want)
+	}
+
+	consul.jobReads = 0
+	active, err := cs.GetActiveJobsForOwner("factory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active[0].JobID != "running" {
+		t.Errorf("GetActiveJobsForOwner(factory) = %+v, want only the running job", active)
+	}
+	if consul.jobReads != 1 {
+		t.Errorf("GetActiveJobsForOwner(factory) read %d job records, want 1", consul.jobReads)
+	}
+}
+
+func TestRebuildActiveJobIndex(t *testing.T) {
+	cs, consul := newTestStorage(t)
+	for id, status := range map[string]types.JobStatus{"running": types.StatusReviewing, "finished": types.StatusSucceeded} {
+		if err := cs.StoreJob(&types.Job{ID: id, Status: status, Config: types.JobConfig{Owner: "factory"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A job from before the index existed, and entries left by failed deletes.
+	delete(consul.kv, "test/active/running")
+	for _, id := range []string{"finished", "missing"} {
+		key := "test/active/" + id
+		consul.kv[key] = fakePair{Key: key, Value: []byte("factory")}
+	}
+
+	if err := cs.RebuildActiveJobIndex(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := activeJobIDs(t, cs), []string{"running"}; !slices.Equal(got, want) {
+		t.Errorf("ListActiveJobs() after a rebuild = %q, want %q", got, want)
 	}
 }
 

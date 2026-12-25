@@ -836,11 +836,23 @@ func (s *Server) refreshLockedJob(job *types.Job) (*types.Job, error) {
 	return updatedJob, nil
 }
 
+// rebuildActiveJobIndex reports whether the index of unfinished jobs, which the
+// monitor and the owner limit read, now matches the stored jobs.
+func (s *Server) rebuildActiveJobIndex() bool {
+	if err := s.storage.RebuildActiveJobIndex(); err != nil {
+		s.logger.WithError(err).Warn("Failed to rebuild the active job index")
+		return false
+	}
+	return true
+}
+
 func (s *Server) backgroundJobMonitor(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second) // Check job status every 5 seconds
 	defer ticker.Stop()
 
 	s.logger.Info("Starting background job monitoring")
+
+	indexReady := s.rebuildActiveJobIndex()
 
 	for {
 		select {
@@ -848,9 +860,12 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 			s.logger.Info("Stopping background job monitoring")
 			return
 		case <-ticker.C:
-			jobIDs, err := s.storage.ListJobs()
+			if !indexReady {
+				indexReady = s.rebuildActiveJobIndex()
+			}
+			jobIDs, err := s.storage.ListActiveJobs()
 			if err != nil {
-				s.logger.WithError(err).Warn("Failed to list jobs during monitoring")
+				s.logger.WithError(err).Warn("Failed to list active jobs during monitoring")
 				continue
 			}
 
@@ -961,6 +976,8 @@ func (s *Server) backgroundCleanup(ctx context.Context) {
 				s.logger.WithError(err).Warn("Failed to cleanup zombie jobs")
 			}
 		case <-staleLockTicker.C:
+			s.rebuildActiveJobIndex()
+
 			// Cleanup stale locks (orphaned locks with no session or completed jobs)
 			cleanedKeys, err := s.storage.CleanupStaleLocks()
 			if err != nil {

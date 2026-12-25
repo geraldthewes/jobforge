@@ -13,6 +13,7 @@ Jobforge is a build → test → publish state machine. Agent work needs a diffe
 - Decision: Consul log values keep a head and a tail under 256KB. The limit covers all phases of a job together, for build jobs too. The logs endpoint still returns full build, test, and publish logs while Nomad has them.
 - Decision: the monitor kills agent jobs that pass `agent.timeout`.
 - Decision: the monitor and the status endpoints share one locked refresh, and a finished job is never re-evaluated. Nomad reports a killed allocation as complete.
+- Decision: Consul keeps an index of unfinished jobs, one key per job under `active/` with the owner as its value. The monitor and the owner limit read it instead of every stored job. The server rebuilds it at startup and every 15 minutes, so jobs stored by an older version are found.
 - Decision: a branch whose last review requires changes gets a pull request but no follow-up build.
 
 ## Risks / Trade-offs

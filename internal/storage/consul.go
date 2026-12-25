@@ -40,9 +40,20 @@ func NewConsulStorage(address, token, datacenter, keyPrefix string) (*ConsulStor
 	}, nil
 }
 
-// StoreJob stores a job in Consul KV. Oversize logs are truncated in the stored
-// copy only, because Consul rejects large values.
+// StoreJob stores a new job in Consul KV and lists it as active until it finishes.
 func (cs *ConsulStorage) StoreJob(job *types.Job) error {
+	if err := cs.putJob(job); err != nil {
+		return err
+	}
+	if job.Status.IsTerminal() {
+		return nil
+	}
+	return cs.markActive(job)
+}
+
+// putJob writes a job record. Oversize logs are truncated in the stored copy
+// only, because Consul rejects large values.
+func (cs *ConsulStorage) putJob(job *types.Job) error {
 	key := fmt.Sprintf("%s/jobs/%s", cs.keyPrefix, job.ID)
 
 	stored := *job
@@ -63,6 +74,88 @@ func (cs *ConsulStorage) StoreJob(job *types.Job) error {
 	}
 
 	cs.logger.WithField("job_id", job.ID).Debug("Job stored in Consul")
+	return nil
+}
+
+// The active index has one key per unfinished job, with the owner as its value.
+// It lets the monitor and the owner limit skip finished jobs. An entry can
+// outlive its job when a delete fails, so readers still check the job itself.
+
+func (cs *ConsulStorage) activePrefix() string {
+	return fmt.Sprintf("%s/active/", cs.keyPrefix)
+}
+
+func (cs *ConsulStorage) markActive(job *types.Job) error {
+	pair := &consulapi.KVPair{Key: cs.activePrefix() + job.ID, Value: []byte(job.Config.Owner)}
+	if _, err := cs.client.KV().Put(pair, nil); err != nil {
+		return fmt.Errorf("failed to add job to the active index: %w", err)
+	}
+	return nil
+}
+
+func (cs *ConsulStorage) clearActive(jobID string) error {
+	if _, err := cs.client.KV().Delete(cs.activePrefix()+jobID, nil); err != nil {
+		return fmt.Errorf("failed to remove job from the active index: %w", err)
+	}
+	return nil
+}
+
+// activeJobIDs returns the unfinished jobs, of one owner when owner is not nil.
+func (cs *ConsulStorage) activeJobIDs(owner *string) ([]string, error) {
+	pairs, _, err := cs.client.KV().List(cs.activePrefix(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list active jobs from Consul: %w", err)
+	}
+	var jobIDs []string
+	for _, pair := range pairs {
+		if owner == nil || string(pair.Value) == *owner {
+			jobIDs = append(jobIDs, strings.TrimPrefix(pair.Key, cs.activePrefix()))
+		}
+	}
+	return jobIDs, nil
+}
+
+// ListActiveJobs returns the IDs of all unfinished jobs.
+func (cs *ConsulStorage) ListActiveJobs() ([]string, error) {
+	return cs.activeJobIDs(nil)
+}
+
+// RebuildActiveJobIndex makes the index match the stored jobs. It covers jobs
+// stored by a version without the index and entries that a failed write or
+// delete left wrong. It reads every stored job.
+func (cs *ConsulStorage) RebuildActiveJobIndex() error {
+	indexed, err := cs.ListActiveJobs()
+	if err != nil {
+		return err
+	}
+	jobIDs, err := cs.ListJobs()
+	if err != nil {
+		return err
+	}
+	unfinished := map[string]bool{}
+	for _, jobID := range jobIDs {
+		job, err := cs.GetJob(jobID)
+		if err != nil {
+			cs.logger.WithError(err).WithField("job_id", jobID).Warn("Failed to get job while rebuilding the active index")
+			// Unknown state: keep an entry that exists.
+			unfinished[jobID] = true
+			continue
+		}
+		if job.Status.IsTerminal() {
+			continue
+		}
+		unfinished[jobID] = true
+		if err := cs.markActive(job); err != nil {
+			return err
+		}
+	}
+	for _, jobID := range indexed {
+		if !unfinished[jobID] {
+			if err := cs.clearActive(jobID); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -90,7 +183,13 @@ func (cs *ConsulStorage) GetJob(jobID string) (*types.Job, error) {
 // UpdateJob updates an existing job in Consul KV
 func (cs *ConsulStorage) UpdateJob(job *types.Job) error {
 	job.UpdatedAt = time.Now()
-	return cs.StoreJob(job)
+	if err := cs.putJob(job); err != nil {
+		return err
+	}
+	if job.Status.IsTerminal() {
+		return cs.clearActive(job.ID)
+	}
+	return nil
 }
 
 // DeleteJob removes a job from Consul KV
@@ -103,7 +202,7 @@ func (cs *ConsulStorage) DeleteJob(jobID string) error {
 	}
 
 	cs.logger.WithField("job_id", jobID).Debug("Job deleted from Consul")
-	return nil
+	return cs.clearActive(jobID)
 }
 
 // ListJobs returns a list of all job IDs
@@ -600,9 +699,9 @@ func (cs *ConsulStorage) getLockStaleInfoAndPhase(jobID string) (isStale bool, s
 
 // GetActiveJobsForOwner returns the count and list of active jobs for a specific owner
 func (cs *ConsulStorage) GetActiveJobsForOwner(owner string) ([]types.ActiveJobInfo, error) {
-	jobIDs, err := cs.ListJobs()
+	jobIDs, err := cs.activeJobIDs(&owner)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list jobs: %w", err)
+		return nil, err
 	}
 
 	var activeJobs []types.ActiveJobInfo
