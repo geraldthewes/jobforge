@@ -73,10 +73,12 @@ func TestBuildJobHasNoDeadline(t *testing.T) {
 	start := time.Now().Add(-24 * time.Hour)
 	limit := 30 * time.Minute
 	for _, status := range []types.JobStatus{types.StatusPending, types.StatusBuilding, types.StatusTesting, types.StatusPublishing} {
-		job := &types.Job{Status: status, StartedAt: &start, Config: types.JobConfig{BuildTimeout: &limit}}
-		if JobExceededTimeout(job, time.Now()) {
-			t.Errorf("%s build job was marked overdue", status)
-		}
+		t.Run(string(status), func(t *testing.T) {
+			job := &types.Job{Status: status, StartedAt: &start, Config: types.JobConfig{BuildTimeout: &limit}}
+			if JobExceededTimeout(job, time.Now()) {
+				t.Errorf("%s build job was marked overdue", status)
+			}
+		})
 	}
 }
 
@@ -94,19 +96,23 @@ func TestGNUTimeInterval(t *testing.T) {
 		{90*time.Second + 500*time.Millisecond, "91"},
 	}
 	for _, tt := range cases {
-		if got := gnuTimeInterval(tt.d); got != tt.want {
-			t.Errorf("gnuTimeInterval(%s) = %q, want %q", tt.d, got, tt.want)
-		}
+		t.Run(tt.d.String(), func(t *testing.T) {
+			if got := gnuTimeInterval(tt.d); got != tt.want {
+				t.Errorf("gnuTimeInterval(%s) = %q, want %q", tt.d, got, tt.want)
+			}
+		})
 	}
 	timeoutBin, err := exec.LookPath("timeout")
 	if err != nil {
 		t.Skip("GNU timeout is not installed")
 	}
 	for _, tt := range cases {
-		cmd := exec.Command(timeoutBin, "--signal=TERM", tt.want, "true")
-		if err := cmd.Run(); err != nil {
-			t.Errorf("timeout %s: %v", tt.want, err)
-		}
+		t.Run("gnu_accepts_"+tt.want, func(t *testing.T) {
+			cmd := exec.Command(timeoutBin, "--signal=TERM", tt.want, "true")
+			if err := cmd.Run(); err != nil {
+				t.Errorf("timeout %s: %v", tt.want, err)
+			}
+		})
 	}
 	rejected := (20 * time.Minute).String()
 	if err := exec.Command(timeoutBin, "--signal=TERM", rejected, "true").Run(); err == nil {
@@ -116,9 +122,11 @@ func TestGNUTimeInterval(t *testing.T) {
 
 func TestFinishedAgentJobHasNoDeadline(t *testing.T) {
 	for _, status := range []types.JobStatus{types.StatusSucceeded, types.StatusFailed} {
-		job := &types.Job{Status: status, CreatedAt: time.Now().Add(-24 * time.Hour), Config: types.JobConfig{Kind: types.JobKindAgent}}
-		if _, ok := JobDeadline(job); ok {
-			t.Errorf("%s job should not be timed out again", status)
-		}
+		t.Run(string(status), func(t *testing.T) {
+			job := &types.Job{Status: status, CreatedAt: time.Now().Add(-24 * time.Hour), Config: types.JobConfig{Kind: types.JobKindAgent}}
+			if _, ok := JobDeadline(job); ok {
+				t.Errorf("%s job should not be timed out again", status)
+			}
+		})
 	}
 }

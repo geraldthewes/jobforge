@@ -235,17 +235,19 @@ printf 201`,
 }
 
 func TestRunnerPullRequestTitleComesFromTask(t *testing.T) {
-	for task, want := range map[string]string{
-		"Add a /health endpoint\nand a test": "jobforge: Add a /health endpoint",
-		"\r\n\n##  Fix login \r\n\nDetails":  "jobforge: Fix login ",
-		strings.Repeat("é", 100):             "jobforge: " + strings.Repeat("é", 72),
+	for _, tt := range []struct{ name, task, want string }{
+		{"first_line", "Add a /health endpoint\nand a test", "jobforge: Add a /health endpoint"},
+		{"heading_after_blank_lines", "\r\n\n##  Fix login \r\n\nDetails", "jobforge: Fix login "},
+		{"long_line_is_cut", strings.Repeat("é", 100), "jobforge: " + strings.Repeat("é", 72)},
 	} {
-		// The stub repository has no review catalog, so this also covers
-		// skipping the trust step.
-		_, payload, _ := runPipeline(t, task, "Ready")
-		if payload["title"] != want {
-			t.Errorf("title = %q, want %q", payload["title"], want)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			// The stub repository has no review catalog, so this also covers
+			// skipping the trust step.
+			_, payload, _ := runPipeline(t, tt.task, "Ready")
+			if payload["title"] != tt.want {
+				t.Errorf("title for task %q = %q, want %q", tt.task, payload["title"], tt.want)
+			}
+		})
 	}
 }
 
