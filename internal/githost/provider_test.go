@@ -1,9 +1,6 @@
 package githost
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestParseRepoURL(t *testing.T) {
 	tests := []struct {
@@ -119,26 +116,26 @@ func TestAuthenticatedCloneURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(github, "x-access-token:") || !strings.Contains(github, "sekret@github.com") {
-		t.Fatalf("github url %s", github)
+	if want := "https://x-access-token:sekret@github.com/example/service.git"; github != want {
+		t.Errorf("AuthenticatedCloneURL(github) = %q, want %q", github, want)
 	}
 	gitea, err := AuthenticatedCloneURL(ProviderGitea, "https://gitea.example.com/example/service.git", "sekret")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(gitea, "oauth2:") || !strings.Contains(gitea, "sekret@gitea.example.com") {
-		t.Fatalf("gitea url %s", gitea)
+	if want := "https://oauth2:sekret@gitea.example.com/example/service.git"; gitea != want {
+		t.Errorf("AuthenticatedCloneURL(gitea) = %q, want %q", gitea, want)
 	}
 }
 
 func TestDecodePullRequestURL(t *testing.T) {
 	url, err := DecodePullRequestURL([]byte(`{"html_url":"https://github.com/example/service/pull/7"}`))
 	if err != nil || url != "https://github.com/example/service/pull/7" {
-		t.Fatalf("url %q err %v", url, err)
+		t.Errorf("DecodePullRequestURL(html_url only) = %q err %v, want %q", url, err, "https://github.com/example/service/pull/7")
 	}
 	urlOnly, err := DecodePullRequestURL([]byte(`{"url":"https://gitea.example.com/example/service/pulls/3"}`))
 	if err != nil || urlOnly != "https://gitea.example.com/example/service/pulls/3" {
-		t.Errorf("url-only = %q err %v, want the url field", urlOnly, err)
+		t.Errorf("DecodePullRequestURL(url only) = %q err %v, want %q", urlOnly, err, "https://gitea.example.com/example/service/pulls/3")
 	}
 	if _, err := DecodePullRequestURL([]byte(`{"id":1}`)); err == nil {
 		t.Error("DecodePullRequestURL with neither url field returned nil error")
