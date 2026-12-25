@@ -102,6 +102,9 @@ func TestCreatePullRequestGitea(t *testing.T) {
 	if got, want := req.Headers["Authorization"], "token tea-token"; got != want {
 		t.Errorf("CreatePullRequest(gitea, %q) Authorization = %q, want %q", apiURL, got, want)
 	}
+	if got, want := req.Headers["Accept"], "application/json"; got != want {
+		t.Errorf("CreatePullRequest(gitea, %q) Accept = %q, want %q", apiURL, got, want)
+	}
 	assertBodyField(t, req.Body, "head", "agent/jobforge-abc")
 	assertBodyField(t, req.Body, "base", "main")
 	assertBodyField(t, req.Body, "title", "jobforge: add health")
@@ -132,6 +135,10 @@ func TestDecodePullRequestURL(t *testing.T) {
 	url, err := DecodePullRequestURL([]byte(`{"html_url":"https://github.com/example/service/pull/7"}`))
 	if err != nil || url != "https://github.com/example/service/pull/7" {
 		t.Errorf("DecodePullRequestURL(html_url only) = %q err %v, want %q", url, err, "https://github.com/example/service/pull/7")
+	}
+	both, err := DecodePullRequestURL([]byte(`{"url":"https://api.github.com/repos/example/service/pulls/7","html_url":"https://github.com/example/service/pull/7"}`))
+	if err != nil || both != "https://github.com/example/service/pull/7" {
+		t.Errorf("DecodePullRequestURL(url and html_url) = %q err %v, want the html_url", both, err)
 	}
 	urlOnly, err := DecodePullRequestURL([]byte(`{"url":"https://gitea.example.com/example/service/pulls/3"}`))
 	if err != nil || urlOnly != "https://gitea.example.com/example/service/pulls/3" {
