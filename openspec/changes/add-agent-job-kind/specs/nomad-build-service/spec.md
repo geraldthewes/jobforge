@@ -11,6 +11,10 @@ When a build job renders git credentials to `/secrets/git-creds`, the build phas
 - **WHEN** a build job has no rendered git credentials file
 - **THEN** the build clones the configured repository URL directly
 
+#### Scenario: Credentials file without a token or password
+- **WHEN** a build job renders `/secrets/git-creds` and that file exports neither `GIT_TOKEN` nor `GIT_PASSWORD`
+- **THEN** the build clones the configured repository URL directly, so a private repository fails at the clone
+
 ### Requirement: Final job status
 The system MUST NOT change the status of a job that is `SUCCEEDED` or `FAILED` when its status is read.
 
