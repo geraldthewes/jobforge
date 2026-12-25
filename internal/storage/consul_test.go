@@ -106,3 +106,43 @@ func TestStoreJobBoundsLogs(t *testing.T) {
 		}
 	}
 }
+
+func TestGetActiveJobsForOwnerStatuses(t *testing.T) {
+	wantActive := map[types.JobStatus]bool{
+		types.StatusPending:         true,
+		types.StatusBuilding:        true,
+		types.StatusTesting:         true,
+		types.StatusTestingExternal: true,
+		types.StatusPublishing:      true,
+		types.StatusAgentRunning:    true,
+		types.StatusReviewing:       true,
+		types.StatusSucceeded:       false,
+		types.StatusFailed:          false,
+	}
+	cs, _ := newTestStorage(t)
+	for status := range wantActive {
+		for _, owner := range []string{"factory", "other"} {
+			job := &types.Job{ID: owner + "-" + string(status), Status: status, Config: types.JobConfig{Owner: owner}}
+			if err := cs.StoreJob(job); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	active, err := cs.GetActiveJobsForOwner("factory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]types.JobStatus{}
+	for _, job := range active {
+		got[job.JobID] = job.Status
+	}
+	for status, want := range wantActive {
+		if _, ok := got["factory-"+string(status)]; ok != want {
+			t.Errorf("GetActiveJobsForOwner(factory) lists the %s job = %t, want %t", status, ok, want)
+		}
+		if _, ok := got["other-"+string(status)]; ok {
+			t.Errorf("GetActiveJobsForOwner(factory) lists the %s job of another owner", status)
+		}
+	}
+}
