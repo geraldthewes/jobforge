@@ -999,15 +999,19 @@ func durationPtr(d string) *time.Duration {
 	return &duration
 }
 
-// gitCredentialsTemplate renders git credentials to a file the task can source.
-// Absent fields are left out: rendering them would export "<no value>", which
-// looks like a real credential. The file keeps Nomad's default 0644 mode because
-// Nomad writes it as root and the agent container runs as another user;
-// /secrets is only mounted into this task.
-func gitCredentialsTemplate(path, changeMode string) *nomadapi.Template {
+// secretFilePerms makes a rendered secret readable by root only. Nomad's default
+// is 0644. Nomad writes and reads the files as root, and the build container,
+// which sources its credentials files, runs as root too.
+const secretFilePerms = "0400"
+
+// gitCredentialsTemplate renders git credentials to a file the build task can
+// source. Absent fields are left out: rendering them would export "<no value>",
+// which looks like a real credential.
+func gitCredentialsTemplate(path string) *nomadapi.Template {
 	return &nomadapi.Template{
 		DestPath:   stringPtr("/secrets/git-creds"),
-		ChangeMode: stringPtr(changeMode),
+		ChangeMode: stringPtr("restart"),
+		Perms:      stringPtr(secretFilePerms),
 		EmbeddedTmpl: stringPtr(fmt.Sprintf(`
 {{- with secret "%s" -}}
 {{ with .Data.data.username }}export GIT_USERNAME="{{ . }}"
@@ -1019,13 +1023,34 @@ func gitCredentialsTemplate(path, changeMode string) *nomadapi.Template {
 	}
 }
 
+// gitCredentialsEnvTemplate has Nomad load the same credentials as environment
+// variables. The agent container does not run as root, so it could not read a
+// file that is closed to other users. toJSON quotes any value, including a
+// multi-line key, in the form Nomad's env parser accepts.
+func gitCredentialsEnvTemplate(path string) *nomadapi.Template {
+	return &nomadapi.Template{
+		DestPath:   stringPtr("secrets/git-creds.env"),
+		ChangeMode: stringPtr("noop"),
+		Perms:      stringPtr(secretFilePerms),
+		Envvars:    boolPtr(true),
+		EmbeddedTmpl: stringPtr(fmt.Sprintf(`
+{{- with secret "%s" -}}
+{{ with .Data.data.username }}GIT_USERNAME={{ . | toJSON }}
+{{ end }}{{ with .Data.data.password }}GIT_PASSWORD={{ . | toJSON }}
+{{ end }}{{ with .Data.data.token }}GIT_TOKEN={{ . | toJSON }}
+{{ end }}{{ with .Data.data.ssh_key }}GIT_SSH_KEY={{ . | toJSON }}
+{{ end }}{{- end -}}
+`, path)),
+	}
+}
+
 // buildTemplates creates Vault templates for a job, conditionally including registry credentials
 func buildTemplates(job *types.Job) []*nomadapi.Template {
 	var templates []*nomadapi.Template
 
 	// Only add git credentials template if path is provided and not empty
 	if job.Config.GitCredentialsPath != "" {
-		templates = append(templates, gitCredentialsTemplate(job.Config.GitCredentialsPath, "restart"))
+		templates = append(templates, gitCredentialsTemplate(job.Config.GitCredentialsPath))
 	}
 
 	// Only add registry credentials template if path is provided and not empty
@@ -1090,6 +1115,7 @@ func generateVaultSecretTemplate(secret types.VaultSecret, index int) *nomadapi.
 	return &nomadapi.Template{
 		DestPath:     stringPtr(fmt.Sprintf("secrets/vault-%d.env", index)),
 		ChangeMode:   stringPtr("restart"),
+		Perms:        stringPtr(secretFilePerms),
 		EmbeddedTmpl: stringPtr(tmplData.String()),
 		Envvars:      boolPtr(true), // Load secrets as environment variables
 	}

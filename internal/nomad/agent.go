@@ -296,13 +296,14 @@ func agentTemplates(job *types.Job) []*nomadapi.Template {
 			RightDelim:   stringPtr("%]"),
 		},
 	}
-	if job.Config.GitCredentialsPath != "" {
-		templates = append(templates, gitCredentialsTemplate(job.Config.GitCredentialsPath, "noop"))
-	}
 	if job.Config.Agent != nil {
 		for i, secret := range job.Config.Agent.VaultSecrets {
 			templates = append(templates, generateVaultSecretTemplate(secret, i))
 		}
+	}
+	// Last, so that git_credentials_path wins when both set the same variable.
+	if job.Config.GitCredentialsPath != "" {
+		templates = append(templates, gitCredentialsEnvTemplate(job.Config.GitCredentialsPath))
 	}
 	return templates
 }

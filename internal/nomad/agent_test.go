@@ -111,13 +111,14 @@ func TestCreateAgentJobSpec(t *testing.T) {
 				t.Fatal("runner template must not use consul-template delimiters")
 			}
 		}
-		if tmpl.DestPath != nil && *tmpl.DestPath == "/secrets/git-creds" {
+		if tmpl.DestPath != nil && strings.HasPrefix(*tmpl.DestPath, "secrets/") {
+			// Nomad writes the file as root and the agent image runs as uid
+			// 1000, so the values must reach the task as environment variables.
+			if tmpl.Perms == nil || *tmpl.Perms != "0400" || tmpl.Envvars == nil || !*tmpl.Envvars {
+				t.Errorf("template %s = %+v, want perms 0400 and env = true", *tmpl.DestPath, tmpl)
+			}
 			if tmpl.EmbeddedTmpl != nil && strings.Contains(*tmpl.EmbeddedTmpl, "GIT_TOKEN") {
 				sawGitToken = true
-			}
-			// Nomad writes the file as root; the agent image runs as uid 1000.
-			if tmpl.Perms != nil {
-				t.Errorf("git creds perms = %v, want the world-readable default", *tmpl.Perms)
 			}
 		}
 	}
@@ -151,14 +152,17 @@ func TestCreateAgentJobSpec(t *testing.T) {
 }
 
 func TestGitCredentialsTemplateOmitsAbsentFields(t *testing.T) {
-	render := func(fields map[string]any) string {
+	render := func(tmplText string, fields map[string]any) string {
 		t.Helper()
 		secret := func(string) map[string]any {
 			return map[string]any{"Data": map[string]any{"data": fields}}
 		}
 		// consul-template resolves .Data on a struct; a map behaves the same here.
-		tmpl, err := template.New("creds").Funcs(template.FuncMap{"secret": secret}).
-			Parse(*gitCredentialsTemplate("secret/data/git", "noop").EmbeddedTmpl)
+		toJSON := func(v any) (string, error) {
+			out, err := json.Marshal(v)
+			return string(out), err
+		}
+		tmpl, err := template.New("creds").Funcs(template.FuncMap{"secret": secret, "toJSON": toJSON}).Parse(tmplText)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,11 +172,19 @@ func TestGitCredentialsTemplateOmitsAbsentFields(t *testing.T) {
 		}
 		return strings.TrimSpace(out.String())
 	}
-	if got, want := render(map[string]any{"username": "u", "password": "p"}), "export GIT_USERNAME=\"u\"\nexport GIT_PASSWORD=\"p\""; got != want {
+	file := *gitCredentialsTemplate("secret/data/git").EmbeddedTmpl
+	if got, want := render(file, map[string]any{"username": "u", "password": "p"}), "export GIT_USERNAME=\"u\"\nexport GIT_PASSWORD=\"p\""; got != want {
 		t.Errorf("password secret rendered %q, want %q", got, want)
 	}
-	if got, want := render(map[string]any{"token": "t"}), "export GIT_TOKEN=\"t\""; got != want {
+	if got, want := render(file, map[string]any{"token": "t"}), "export GIT_TOKEN=\"t\""; got != want {
 		t.Errorf("token secret rendered %q, want %q", got, want)
+	}
+	env := *gitCredentialsEnvTemplate("secret/data/git").EmbeddedTmpl
+	if got, want := render(env, map[string]any{"username": "u", "password": `p"$`}), "GIT_USERNAME=\"u\"\nGIT_PASSWORD=\"p\\\"$\""; got != want {
+		t.Errorf("agent password secret rendered %q, want %q", got, want)
+	}
+	if got, want := render(env, map[string]any{"ssh_key": "line1\nline2"}), `GIT_SSH_KEY="line1\nline2"`; got != want {
+		t.Errorf("agent key secret rendered %q, want %q", got, want)
 	}
 }
 
@@ -194,6 +206,11 @@ func TestBuildSpecUsesGitCredentials(t *testing.T) {
 	spec, err := nc.createBuildJobSpec(job)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, tmpl := range spec.TaskGroups[0].Tasks[0].Templates {
+		if *tmpl.DestPath == "/secrets/git-creds" && (tmpl.Perms == nil || *tmpl.Perms != "0400") {
+			t.Errorf("git credentials template = %+v, want perms 0400", tmpl)
+		}
 	}
 	script := spec.TaskGroups[0].Tasks[0].Config["args"].([]string)[1]
 	if !strings.Contains(script, "/secrets/git-creds") || !strings.Contains(script, "x-access-token") {

@@ -120,13 +120,7 @@ fi
 echo "JOBFORGE_PHASE AGENT_RUNNING"
 echo "agent job ${JOB_ID} provider=${OUTPUT_PROVIDER} base=${BASE_BRANCH}"
 
-if [ -f /secrets/git-creds ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . /secrets/git-creds
-  set +a
-fi
-
+# Nomad sets the GIT_* variables from git_credentials_path.
 TOKEN="${!TOKEN_ENV:-}"
 if [ -z "$TOKEN" ]; then
   TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-${GITEA_TOKEN:-${GIT_TOKEN:-${GIT_PASSWORD:-}}}}}"
