@@ -67,6 +67,14 @@ The system MUST emit `agent.completed` when an agent job succeeds and `agent.fai
 - **WHEN** an agent job transitions to `SUCCEEDED`
 - **THEN** a webhook is sent with event `agent.completed` when a webhook URL is configured
 
+#### Scenario: Last review still requires changes
+- **WHEN** an agent job finishes with result status `changes_required`
+- **THEN** the job is `SUCCEEDED` and the webhook event is `agent.completed`
+
+#### Scenario: Failed agent job
+- **WHEN** the runner fails or the monitor kills the job after `agent.timeout`, so that the job transitions to `FAILED`
+- **THEN** a webhook is sent with event `agent.failed` when a webhook URL is configured
+
 ### Requirement: Follow-up build
 The system MUST submit a build job on the agent's pushed branch when follow-up is enabled, the result names that branch, and the checkout contains the configured Dockerfile. The system MUST skip the follow-up when the agent result is missing or its status is `changes_required`. The follow-up MUST be submitted once, whichever of the monitor and the status endpoints observes the completion first.
 
