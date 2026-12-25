@@ -420,6 +420,10 @@ if [ "$OPEN_PR" = "true" ]; then
       accept_header="Accept: application/vnd.github+json"
       ;;
     gitea)
+      if [ -z "${API_URL:-}" ]; then
+        echo "gitea api_url is required"
+        exit 1
+      fi
       api_base="${API_URL%/}"
       api_base="${api_base%/api/v1}"
       pr_url="${api_base}/api/v1/repos/${REPO_OWNER}/${REPO_NAME}/pulls"

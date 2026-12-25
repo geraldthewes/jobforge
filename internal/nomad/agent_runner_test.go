@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"nomad-mcp-builder/internal/githost"
 )
 
 func TestRunnerNormalizesGoDurations(t *testing.T) {
@@ -110,10 +112,34 @@ func TestRunnerEmitsResultOnTerm(t *testing.T) {
 	}
 }
 
-// runPipeline runs the whole runner script against a local repository. Git is
-// real; opencode, sourced-review, and curl are stubs. It returns the runner
-// output, the pull request payload, and the files on the pushed branch.
+// runPipeline runs the whole runner script and expects it to succeed. It returns
+// the runner output, the pull request payload, and the files on the pushed branch.
 func runPipeline(t *testing.T, task, verdict string, extraEnv ...string) (string, map[string]string, string) {
+	t.Helper()
+	root, out, err := execRunner(t, task, verdict, extraEnv...)
+	if err != nil {
+		t.Fatalf("runner: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "payload.json"))
+	if err != nil {
+		t.Fatalf("no pull request was sent: %v\n%s", err, out)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	files, err := exec.Command("git", "--git-dir", filepath.Join(root, "origin.git"), "ls-tree", "--name-only", "agent/jobforge-job-123").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git ls-tree: %v\n%s", err, files)
+	}
+	return out, payload, string(files)
+}
+
+// execRunner runs the runner script against a local repository. Git is real;
+// opencode, sourced-review, and curl are stubs. The clone only works when the
+// script builds the same URL as githost.AuthenticatedCloneURL. It returns the
+// temporary directory, the runner output, and the runner's error.
+func execRunner(t *testing.T, task, verdict string, extraEnv ...string) (string, string, error) {
 	t.Helper()
 	for _, tool := range []string{"bash", "git", "jq", "python3", "timeout"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -142,7 +168,7 @@ esac`,
 		"curl": `[ -z "$CURL_ARGS" ] || printf '%s\n' "$@" > "$CURL_ARGS"
 while [ $# -gt 0 ]; do
   case "$1" in
-    -o) echo '{"html_url":"https://example.test/pull/1"}' > "$2" ;;
+    -o) printf '%s' "$PR_RESPONSE" > "$2" ;;
     --data) printf '%s' "$2" > "$PAYLOAD" ;;
   esac
   shift
@@ -160,34 +186,14 @@ printf 201`,
 	if err := os.WriteFile(path("home", ".config", "sourced-review", "config.json"), []byte(`{"marker":"large","catalog_root":"/elsewhere"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	gitconfig := "[url \"" + path("origin.git") + "\"]\n" +
-		"\tinsteadOf = https://x-access-token:test-token@github.com/example/service.git\n" +
-		"\tinsteadOf = https://oauth2:test-token@gitea.example.com/example/service.git\n"
-	if err := os.WriteFile(path("home", ".gitconfig"), []byte(gitconfig), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"}, args...)...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return string(out)
-	}
-	git("init", "-q", "--bare", "-b", "main", path("origin.git"))
-	git("init", "-q", "-b", "main", path("seed"))
-	git("-C", path("seed"), "commit", "-q", "--allow-empty", "-m", "init")
-	git("-C", path("seed"), "push", "-q", path("origin.git"), "main")
-
-	cmd := exec.Command("bash", "scripts/agent-runner.sh")
-	cmd.Env = []string{
+	env := append([]string{
 		"PATH=" + path("bin") + ":" + os.Getenv("PATH"),
 		"HOME=" + path("home"),
 		"JOBFORGE_ALLOC_DIR=" + path("alloc"),
 		"JOBFORGE_WORK_DIR=" + path("work"),
 		"REPO=" + path("work", "repo"),
 		"PAYLOAD=" + path("payload.json"),
+		`PR_RESPONSE={"html_url":"https://example.test/pull/1"}`,
 		"VERDICT=" + verdict,
 		"TASK_B64=" + base64.StdEncoding.EncodeToString([]byte(task)),
 		"GH_TOKEN=test-token", "TOKEN_ENV=GH_TOKEN", "JOB_ID=job-123",
@@ -195,21 +201,37 @@ printf 201`,
 		"GIT_REF=main", "BASE_BRANCH=main", "BRANCH_PREFIX=agent/", "OUTPUT_PROVIDER=github",
 		"SR_PROVIDER=anthropic", "SR_MODEL=m", "SR_CREDENTIAL_ENV=K", "SR_CATALOG=/opt/sourced-review",
 		"STEP_TIMEOUT=20",
+	}, extraEnv...)
+	value := map[string]string{}
+	for _, entry := range env {
+		name, v, _ := strings.Cut(entry, "=")
+		value[name] = v
 	}
-	cmd.Env = append(cmd.Env, extraEnv...)
-	out, err := cmd.CombinedOutput()
+	cloneURL, err := githost.AuthenticatedCloneURL(githost.Provider(value["OUTPUT_PROVIDER"]), value["REPO_URL"], value[value["TOKEN_ENV"]])
 	if err != nil {
-		t.Fatalf("runner: %v\n%s", err, out)
-	}
-	raw, err := os.ReadFile(path("payload.json"))
-	if err != nil {
-		t.Fatalf("no pull request was sent: %v\n%s", err, out)
-	}
-	var payload map[string]string
-	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	return string(out), payload, git("--git-dir", path("origin.git"), "ls-tree", "--name-only", "agent/jobforge-job-123")
+	gitconfig := "[url \"" + path("origin.git") + "\"]\n\tinsteadOf = " + cloneURL + "\n"
+	if err := os.WriteFile(path("home", ".gitconfig"), []byte(gitconfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q", "--bare", "-b", "main", path("origin.git"))
+	git("init", "-q", "-b", "main", path("seed"))
+	git("-C", path("seed"), "commit", "-q", "--allow-empty", "-m", "init")
+	git("-C", path("seed"), "push", "-q", path("origin.git"), "main")
+
+	cmd := exec.Command("bash", "scripts/agent-runner.sh")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return root, string(out), err
 }
 
 func TestRunnerPullRequestTitleComesFromTask(t *testing.T) {
@@ -293,5 +315,72 @@ func TestRunnerOpensGiteaPullRequest(t *testing.T) {
 				t.Errorf("API_URL=%s: pull request payload = %q, want base main and head agent/jobforge-job-123", apiURL, payload)
 			}
 		})
+	}
+}
+
+// The script and internal/githost implement the same rules twice. A failing
+// clone here means that they build different authenticated URLs.
+func TestRunnerMatchesGithost(t *testing.T) {
+	for _, tt := range []struct {
+		name, provider, apiURL, repoURL, response string
+	}{
+		{"github", "github", "", "https://github.com/example/service.git",
+			`{"url":"https://api.github.com/repos/example/service/pulls/7","html_url":"https://github.com/example/service/pull/7"}`},
+		{"github_enterprise", "github", "https://ghe.example.com/api/v3/", "https://ghe.example.com/example/service.git",
+			`{"html_url":"https://ghe.example.com/example/service/pull/7"}`},
+		{"gitea", "gitea", "https://gitea.example.com/api/v1/", "https://gitea.example.com:3000/org/team/service.git",
+			`{"url":"https://gitea.example.com/org/team/service/pulls/7"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const token = "to/k@n:1" // needs escaping in a URL
+			repo, err := githost.ParseRepoURL(tt.repoURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			argsFile := filepath.Join(t.TempDir(), "curl-args")
+			out, payload, _ := runPipeline(t, "Add a thing", "Ready",
+				"OUTPUT_PROVIDER="+tt.provider, "API_URL="+tt.apiURL, "REPO_URL="+tt.repoURL,
+				"REPO_OWNER="+repo.EscapedOwner(), "REPO_NAME="+repo.EscapedName(),
+				"GH_TOKEN="+token, "CURL_ARGS="+argsFile, "PR_RESPONSE="+tt.response)
+
+			want, err := githost.CreatePullRequest(githost.Provider(tt.provider), tt.apiURL, token, repo, githost.PullRequest{
+				Title: payload["title"], Body: payload["body"], Head: payload["head"], Base: payload["base"],
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Split(string(raw), "\n")
+			wantArgs := []string{want.Method, want.URL}
+			for name, value := range want.Headers {
+				wantArgs = append(wantArgs, name+": "+value)
+			}
+			for _, arg := range wantArgs {
+				if !slices.Contains(args, arg) {
+					t.Errorf("curl arguments %q do not contain %q", args, arg)
+				}
+			}
+
+			prURL, err := githost.DecodePullRequestURL([]byte(tt.response))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out, `"pr_url":"`+prURL+`"`) {
+				t.Errorf("runner result does not report pr_url %q:\n%s", prURL, out)
+			}
+		})
+	}
+}
+
+func TestRunnerRejectsGiteaWithoutAPIURL(t *testing.T) {
+	root, out, err := execRunner(t, "Add a thing", "Ready", "OUTPUT_PROVIDER=gitea", "API_URL=")
+	if err == nil || !strings.Contains(out, "gitea api_url is required") {
+		t.Errorf("runner error = %v, want a failure that names api_url:\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "payload.json")); err == nil {
+		t.Error("a pull request was sent without an api_url")
 	}
 }
