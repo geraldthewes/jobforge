@@ -346,7 +346,7 @@ func (s *Server) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 	response := types.GetStatusResponse{
 		JobID:         job.ID,
 		Status:        job.Status,
-		Config:        &job.Config, // Include config for debugging
+		Config:        maskedConfig(job.Config), // Include config for debugging
 		Metrics:       job.Metrics,
 		Error:         job.Error,
 		Allocations:   allocations,
@@ -630,7 +630,7 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := types.GetHistoryResponse{
-		Jobs:  jobs,
+		Jobs:  maskedHistory(jobs),
 		Total: total,
 	}
 
@@ -1593,7 +1593,7 @@ func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request, jobID s
 	response := types.GetStatusResponse{
 		JobID:         updatedJob.ID,
 		Status:        updatedJob.Status,
-		Config:        &updatedJob.Config, // Include config for debugging
+		Config:        maskedConfig(updatedJob.Config), // Include config for debugging
 		Metrics:       updatedJob.Metrics,
 		Error:         updatedJob.Error,
 		Allocations:   allocations,
@@ -2370,4 +2370,33 @@ func (s *Server) handleListActiveJobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeJSONResponse(w, response)
+}
+
+// maskedValue replaces webhook credentials in API responses.
+const maskedValue = "[REDACTED]"
+
+// maskedConfig returns a copy of the config for an API response. It hides the
+// webhook secret and header values; header names stay visible. The headers get
+// a new map, because the job that is stored and signed with shares the old one.
+func maskedConfig(config types.JobConfig) *types.JobConfig {
+	if config.WebhookSecret != "" {
+		config.WebhookSecret = maskedValue
+	}
+	if config.WebhookHeaders != nil {
+		headers := make(map[string]string, len(config.WebhookHeaders))
+		for name := range config.WebhookHeaders {
+			headers[name] = maskedValue
+		}
+		config.WebhookHeaders = headers
+	}
+	return &config
+}
+
+func maskedHistory(jobs []types.JobHistory) []types.JobHistory {
+	masked := make([]types.JobHistory, len(jobs))
+	for i, job := range jobs {
+		job.Config = *maskedConfig(job.Config)
+		masked[i] = job
+	}
+	return masked
 }

@@ -510,6 +510,8 @@ Configure HTTP webhooks for build notifications:
 | `webhook_on_failure` | boolean | `true` | Send webhook on failure |
 | `webhook_headers` | map[string]string | - | Custom HTTP headers |
 
+Status and history responses show `[REDACTED]` instead of `webhook_secret` and the values of `webhook_headers`. The job record in Consul keeps the real values, because the service signs and sends webhooks from it. Fill them in again before you resubmit a config copied from a response.
+
 #### Webhook Payload Format
 
 When a webhook is triggered, the service sends an HTTP POST request with the following characteristics:

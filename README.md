@@ -153,6 +153,8 @@ Direct HTTP/JSON endpoints:
 - `POST /json/getHistory` - Get job history
 - `GET /json/streamLogs?job_id=<id>` - WebSocket log streaming
 
+Status and history responses include the job config, with `[REDACTED]` in place of `webhook_secret` and the values of `webhook_headers`.
+
 ### Lock Management Endpoints
 - `GET /json/locks` - List all build locks
 - `POST /json/locks/force-unlock` - Force release locks
