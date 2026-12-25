@@ -2,12 +2,15 @@ package storage
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"nomad-mcp-builder/pkg/types"
 )
@@ -15,21 +18,44 @@ import (
 // consulMaxValueBytes is Consul's default limit for one KV value.
 const consulMaxValueBytes = 512 * 1024
 
-// fakeConsul serves the parts of the Consul KV API that ConsulStorage uses.
+type fakePair struct {
+	Key     string
+	Value   []byte
+	Session string `json:",omitempty"`
+}
+
+// fakeConsul serves the parts of the Consul KV and session APIs that
+// ConsulStorage uses.
 type fakeConsul struct {
-	mu sync.Mutex
-	kv map[string][]byte
+	mu       sync.Mutex
+	kv       map[string]fakePair
+	sessions int
 }
 
 func (f *fakeConsul) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	if r.URL.Path == "/v1/session/create" {
+		f.sessions++
+		reply(map[string]string{"ID": fmt.Sprintf("session-%d", f.sessions)})
+		return
+	}
+	if session, ok := strings.CutPrefix(r.URL.Path, "/v1/session/destroy/"); ok {
+		for key, pair := range f.kv {
+			if pair.Session == session {
+				pair.Session = ""
+				f.kv[key] = pair
+			}
+		}
+		reply(true)
+		return
+	}
 	key, isKV := strings.CutPrefix(r.URL.Path, "/v1/kv/")
 	if !isKV {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	switch r.Method {
 	case http.MethodPut:
 		body, _ := io.ReadAll(r.Body)
@@ -37,16 +63,31 @@ func (f *fakeConsul) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "value exceeds the size limit", http.StatusRequestEntityTooLarge)
 			return
 		}
-		f.kv[key] = body
+		pair := fakePair{Key: key, Value: body, Session: f.kv[key].Session}
+		if session := r.URL.Query().Get("acquire"); session != "" {
+			if pair.Session != "" && pair.Session != session {
+				reply(false)
+				return
+			}
+			pair.Session = session
+		}
+		if session := r.URL.Query().Get("release"); session != "" {
+			if pair.Session != session {
+				reply(false)
+				return
+			}
+			pair.Session = ""
+		}
+		f.kv[key] = pair
 		reply(true)
 	case http.MethodDelete:
 		delete(f.kv, key)
 		reply(true)
 	default:
-		pairs := []map[string]any{}
-		for k, value := range f.kv {
+		pairs := []fakePair{}
+		for k, pair := range f.kv {
 			if k == key || (r.URL.Query().Has("recurse") && strings.HasPrefix(k, key)) {
-				pairs = append(pairs, map[string]any{"Key": k, "Value": value})
+				pairs = append(pairs, pair)
 			}
 		}
 		if len(pairs) == 0 {
@@ -59,7 +100,7 @@ func (f *fakeConsul) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newTestStorage(t *testing.T) (*ConsulStorage, *fakeConsul) {
 	t.Helper()
-	consul := &fakeConsul{kv: map[string][]byte{}}
+	consul := &fakeConsul{kv: map[string]fakePair{}}
 	ts := httptest.NewServer(consul)
 	t.Cleanup(ts.Close)
 	cs, err := NewConsulStorage(strings.TrimPrefix(ts.URL, "http://"), "", "", "test")
@@ -144,5 +185,85 @@ func TestGetActiveJobsForOwnerStatuses(t *testing.T) {
 		if _, ok := got["other-"+string(status)]; ok {
 			t.Errorf("GetActiveJobsForOwner(factory) lists the %s job of another owner", status)
 		}
+	}
+}
+
+func acquireAgentLock(t *testing.T, cs *ConsulStorage, lockKey, jobID string) string {
+	t.Helper()
+	session, err := cs.AcquireLockWithMetadata(lockKey, time.Hour, &types.LockMetadata{JobID: jobID, Owner: "factory", ImageName: "agent"})
+	if err != nil {
+		t.Fatalf("AcquireLockWithMetadata(%s): %v", lockKey, err)
+	}
+	return session
+}
+
+func lockKeys(t *testing.T, cs *ConsulStorage) []string {
+	t.Helper()
+	locks, err := cs.ListLocks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{}
+	for _, lock := range locks {
+		keys = append(keys, lock.LockKey)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func TestAgentLockAcquireAndRelease(t *testing.T) {
+	cs, _ := newTestStorage(t)
+	session := acquireAgentLock(t, cs, "agent-repo-main", "job-1")
+
+	if _, err := cs.AcquireLockWithMetadata("agent-repo-main", time.Hour, &types.LockMetadata{JobID: "job-2"}); err == nil {
+		t.Error("AcquireLockWithMetadata on a held lock returned no error")
+	}
+	if err := cs.ReleaseLock("agent-repo-main", session); err != nil {
+		t.Errorf("ReleaseLock: %v", err)
+	}
+	// Another job can take the lock now.
+	acquireAgentLock(t, cs, "agent-repo-main", "job-2")
+}
+
+func TestForceReleaseLock(t *testing.T) {
+	cs, _ := newTestStorage(t)
+	acquireAgentLock(t, cs, "agent-repo-main", "job-1")
+
+	if err := cs.ForceReleaseLock("agent-repo-main"); err != nil {
+		t.Errorf("ForceReleaseLock on a held lock: %v", err)
+	}
+	if keys := lockKeys(t, cs); len(keys) != 0 {
+		t.Errorf("locks after a forced release = %q, want none", keys)
+	}
+	if err := cs.ForceReleaseLock("agent-repo-main"); err == nil {
+		t.Error("ForceReleaseLock on a missing lock returned no error")
+	}
+}
+
+func TestCleanupStaleLocks(t *testing.T) {
+	cs, _ := newTestStorage(t)
+	for jobID, status := range map[string]types.JobStatus{
+		"running":   types.StatusAgentRunning,
+		"reviewing": types.StatusReviewing,
+		"succeeded": types.StatusSucceeded,
+		"failed":    types.StatusFailed,
+	} {
+		if err := cs.StoreJob(&types.Job{ID: jobID, Status: status}); err != nil {
+			t.Fatal(err)
+		}
+		acquireAgentLock(t, cs, "agent-"+jobID, jobID)
+	}
+	acquireAgentLock(t, cs, "agent-missing", "missing")
+
+	cleaned, err := cs.CleanupStaleLocks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(cleaned)
+	if want := []string{"agent-failed", "agent-missing", "agent-succeeded"}; !slices.Equal(cleaned, want) {
+		t.Errorf("CleanupStaleLocks() = %q, want %q", cleaned, want)
+	}
+	if got, want := lockKeys(t, cs), []string{"agent-reviewing", "agent-running"}; !slices.Equal(got, want) {
+		t.Errorf("locks after cleanup = %q, want %q", got, want)
 	}
 }

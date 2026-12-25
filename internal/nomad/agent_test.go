@@ -259,6 +259,24 @@ func TestTruncateLogLinesKeepsHeadAndTail(t *testing.T) {
 	}
 }
 
+func TestTruncateLogLinesAtStoredLimit(t *testing.T) {
+	line := strings.Repeat("x", 99)
+	lines := []string{"HEAD-MARKER"}
+	for i := 0; i < 2*maxStoredLogBytes/len(line); i++ {
+		lines = append(lines, line)
+	}
+	lines = append(lines, "JOBFORGE_RESULT {}")
+
+	joined := strings.Join(truncateLogLines(lines, maxStoredLogBytes), "\n")
+	// Only whole lines are kept, so each half can miss up to one line.
+	if len(joined) > maxStoredLogBytes || len(joined) < maxStoredLogBytes-2*(len(line)+1) {
+		t.Errorf("truncated log is %d bytes, want just under %d", len(joined), maxStoredLogBytes)
+	}
+	if !strings.HasPrefix(joined, "HEAD-MARKER\n") || !strings.HasSuffix(joined, "\nJOBFORGE_RESULT {}") {
+		t.Errorf("truncated log lost its first or last line")
+	}
+}
+
 func TestFollowUpBuildJobConfig(t *testing.T) {
 	parent := &types.Job{
 		Config: types.JobConfig{
