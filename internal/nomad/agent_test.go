@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 	"text/template"
@@ -419,6 +420,61 @@ func TestFollowUpBuildJobConfigCopiesParentSettings(t *testing.T) {
 	}
 	if cfg.BuildTimeout != nil {
 		t.Errorf("build timeout = %v, want nil when unset", *cfg.BuildTimeout)
+	}
+}
+
+func TestFollowUpBuildConfigCoversJobConfig(t *testing.T) {
+	timeout := types.FlexibleDuration(time.Minute)
+	parent := followUpParent()
+	parent.Config.Agent.FollowUpBuild = &types.FollowUpBuildConfig{
+		Enabled:                 true,
+		DockerfilePath:          "build/Dockerfile",
+		DockerfileContext:       "build",
+		ImageName:               "service",
+		ImageTags:               []string{"v1"},
+		RegistryURL:             "registry.example/service",
+		RegistryCredentialsPath: "secret/data/follow-up",
+		Test:                    &types.TestConfig{EntryPoint: true},
+		BuildTimeout:            &timeout,
+	}
+	cfg, err := FollowUpBuildJobConfig(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	follow, got := reflect.ValueOf(*parent.Config.Agent.FollowUpBuild), reflect.ValueOf(*cfg)
+	covered := map[string]bool{}
+	for i := 0; i < follow.NumField(); i++ {
+		name := follow.Type().Field(i).Name
+		if name == "Enabled" {
+			continue
+		}
+		covered[name] = true
+		if follow.Field(i).IsZero() {
+			t.Errorf("FollowUpBuildConfig.%s is not set in this test", name)
+		}
+		want := follow.Field(i).Interface()
+		if name == "BuildTimeout" {
+			buildTimeout := timeout.Std() // JobConfig uses another duration type
+			want = &buildTimeout
+		}
+		if field := got.FieldByName(name); !field.IsValid() || !reflect.DeepEqual(field.Interface(), want) {
+			t.Errorf("follow-up build %s = %v, want %v", name, field, want)
+		}
+	}
+
+	// Fields that a follow-up build takes from the parent job or its result.
+	for _, name := range []string{"Kind", "Owner", "RepoURL", "GitRef", "GitCredentialsPath",
+		"WebhookURL", "WebhookSecret", "WebhookOnSuccess", "WebhookOnFailure", "WebhookHeaders"} {
+		covered[name] = true
+	}
+	// Fields that follow_up_build does not offer.
+	for _, name := range []string{"ResourceLimits", "ClearCache", "DeployDir", "Agent", "Review", "Output"} {
+		covered[name] = true
+	}
+	for i := 0; i < got.NumField(); i++ {
+		if name := got.Type().Field(i).Name; !covered[name] {
+			t.Errorf("JobConfig.%s is new: add it to FollowUpBuildConfig and FollowUpBuildJobConfig, or list it here", name)
+		}
 	}
 }
 

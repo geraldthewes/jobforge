@@ -466,7 +466,8 @@ func (nc *Client) captureAgentLogs(job *types.Job, heads map[string]string) erro
 
 // FollowUpBuildJobConfig builds a normal build job for the agent's pushed branch.
 // It returns nil when the follow-up is disabled, the checkout has no Dockerfile,
-// or the review still requires changes.
+// or the review still requires changes. It must copy every field of
+// types.FollowUpBuildConfig.
 func FollowUpBuildJobConfig(parent *types.Job) (*types.JobConfig, error) {
 	if parent == nil || !parent.Config.IsAgent() {
 		return nil, nil
