@@ -819,27 +819,6 @@ func TestBuildWorkflowGPU(t *testing.T) {
 	t.Log("NOTE: This test validates that GPU configuration is properly applied to test jobs")
 }
 
-// TestSequential ensures tests run one at a time to avoid registry conflicts
-func TestSequential(t *testing.T) {
-	// This test orchestrates running other tests sequentially
-	// to avoid concurrent registry conflicts
-
-	t.Run("BuildWorkflow", func(t *testing.T) {
-		// Run the standard build workflow test
-		TestBuildWorkflow(t)
-	})
-
-	t.Run("BuildWorkflowWithEnv", func(t *testing.T) {
-		// Run the environment variable test
-		TestBuildWorkflowWithEnv(t)
-	})
-
-	t.Run("BuildWorkflowNoTests", func(t *testing.T) {
-		// Run the no-tests optimization test after the first one completes
-		TestBuildWorkflowNoTests(t)
-	})
-}
-
 // TestWebhookNotifications tests webhook notification functionality
 // getLocalIP returns the local IP address for webhook testing
 // Tries to intelligently select the IP that can be reached from the service
