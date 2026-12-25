@@ -184,9 +184,6 @@ func TestCreatePullRequestGitea(t *testing.T) {
 	assertBodyField(t, req.Body, "base", "main")
 	assertBodyField(t, req.Body, "title", "jobforge: add health")
 	assertBodyField(t, req.Body, "body", "body")
-	if _, err := CreatePullRequest(ProviderGitea, "", "tea-token", repo, PullRequest{Title: "t", Head: "h", Base: "b"}); err == nil {
-		t.Fatal("expected gitea api_url to be required")
-	}
 }
 
 func TestAuthenticatedCloneURL(t *testing.T) {
@@ -242,19 +239,32 @@ func TestCreatePullRequestRejects(t *testing.T) {
 	if _, err := CreatePullRequest("gitlab", "", "tok", repo, pr); err == nil {
 		t.Error("unknown provider was accepted")
 	}
-	req, err := CreatePullRequest(ProviderGitHub, "https://example.ghe.com/api/v3", "tok", repo, pr)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := CreatePullRequest(ProviderGitea, "", "tok", repo, pr); err == nil {
+		t.Error("gitea without an api_url was accepted")
 	}
-	if req.URL != "https://example.ghe.com/api/v3/repos/example/service/pulls" {
-		t.Errorf("url = %s, want GitHub enterprise root", req.URL)
-	}
-	req, err = CreatePullRequest(ProviderGitea, "https://gitea.example.com/api/v1", "tok", repo, pr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if req.URL != "https://gitea.example.com/api/v1/repos/example/service/pulls" {
-		t.Errorf("url = %s, want /api/v1 suffix trimmed once", req.URL)
+}
+
+func TestCreatePullRequestAPIRoot(t *testing.T) {
+	repo := Repo{Host: "git.example.com", Owner: "example", Name: "service"}
+	pr := PullRequest{Title: "t", Head: "h", Base: "b"}
+	for _, tt := range []struct {
+		name     string
+		provider Provider
+		apiURL   string
+		want     string
+	}{
+		{"github_enterprise", ProviderGitHub, "https://example.ghe.com/api/v3", "https://example.ghe.com/api/v3/repos/example/service/pulls"},
+		{"gitea_api_suffix", ProviderGitea, "https://gitea.example.com/api/v1", "https://gitea.example.com/api/v1/repos/example/service/pulls"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := CreatePullRequest(tt.provider, tt.apiURL, "tok", repo, pr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if req.URL != tt.want {
+				t.Errorf("CreatePullRequest(%s, %q) url = %q, want %q", tt.provider, tt.apiURL, req.URL, tt.want)
+			}
+		})
 	}
 }
 
