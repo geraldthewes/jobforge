@@ -3,7 +3,7 @@
 ### Requirement: Agent job kind
 The system MUST accept a job whose kind is `agent` and MUST keep a job with an empty kind on the build pipeline.
 
-Code: `internal/server/server.go:1360`. Introduced in https://github.com/geraldthewes/jobforge/pull/2
+Code: `internal/server/server.go:1359`. Introduced in https://github.com/geraldthewes/jobforge/pull/2
 
 #### Scenario: Build job without kind
 - **WHEN** a job configuration omits `kind` and includes the build fields
@@ -58,7 +58,7 @@ Code: `internal/storage/consul.go:699`
 ### Requirement: Timeout enforcement
 The system MUST kill an agent job that is still running after its configured timeout.
 
-Code: `internal/nomad/timeout.go:49`, `internal/server/server.go:907`
+Code: `internal/nomad/timeout.go:49`, `internal/server/server.go:908`
 
 #### Scenario: Agent timeout
 - **WHEN** an agent job stays in `AGENT_RUNNING` or `REVIEWING` past `agent.timeout`
@@ -71,7 +71,7 @@ Code: `internal/nomad/timeout.go:49`, `internal/server/server.go:907`
 ### Requirement: Agent webhooks
 The system MUST emit `agent.completed` when an agent job succeeds and `agent.failed` when it fails.
 
-Code: `internal/server/server.go:2140`
+Code: `internal/server/server.go:2139`
 
 #### Scenario: Successful agent job
 - **WHEN** an agent job transitions to `SUCCEEDED`
@@ -88,7 +88,7 @@ Code: `internal/server/server.go:2140`
 ### Requirement: Follow-up build
 The system MUST submit a build job on the agent's pushed branch when follow-up is enabled, the result names that branch, and the checkout contains the configured Dockerfile. The system MUST skip the follow-up when the agent result is missing or its status is `changes_required`. The follow-up MUST be submitted once, whichever of the monitor and the status endpoints observes the completion first.
 
-Code: `internal/nomad/agent.go:471`, `internal/server/server.go:2073`
+Code: `internal/nomad/agent.go:471`, `internal/server/server.go:2072`
 
 #### Scenario: Dockerfile present
 - **WHEN** an agent job succeeds with follow-up enabled, a branch in the result, and the Dockerfile present

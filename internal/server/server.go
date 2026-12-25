@@ -854,7 +854,7 @@ func (s *Server) rebuildActiveJobIndex() bool {
 }
 
 func (s *Server) backgroundJobMonitor(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second) // Check job status every 5 seconds
+	ticker := time.NewTicker(monitorInterval)
 	defer ticker.Stop()
 
 	s.logger.Info("Starting background job monitoring")
@@ -867,6 +867,7 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 			s.logger.Info("Stopping background job monitoring")
 			return
 		case <-ticker.C:
+			tickStart := time.Now()
 			if !indexReady {
 				indexReady = s.rebuildActiveJobIndex()
 			}
@@ -949,9 +950,7 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 				}
 			}
 
-			if activeJobs > 0 {
-				s.logger.WithField("active_jobs", activeJobs).Debug("Monitoring active jobs")
-			}
+			s.logMonitorTick(time.Since(tickStart), activeJobs)
 		}
 	}
 }
@@ -2370,6 +2369,23 @@ func (s *Server) handleListActiveJobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeJSONResponse(w, response)
+}
+
+// monitorInterval is how often the monitor checks the status of active jobs.
+const monitorInterval = 5 * time.Second
+
+// logMonitorTick records how long one pass over the active jobs took. A pass that
+// takes the whole interval delays the next one, so it is logged as a warning.
+func (s *Server) logMonitorTick(duration time.Duration, activeJobs int) {
+	entry := s.logger.WithFields(logrus.Fields{
+		"active_jobs": activeJobs,
+		"duration_ms": duration.Milliseconds(),
+	})
+	if duration >= monitorInterval {
+		entry.Warn("Monitoring active jobs took the whole check interval or longer")
+	} else if activeJobs > 0 {
+		entry.Debug("Monitored active jobs")
+	}
 }
 
 // maskedValue replaces webhook credentials in API responses.

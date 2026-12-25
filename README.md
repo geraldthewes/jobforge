@@ -1505,6 +1505,8 @@ export LOG_LEVEL=debug
 ./jobforge-service
 ```
 
+At this level the job monitor logs `active_jobs` and `duration_ms` for each 5-second check that has active jobs. A check that takes 5 seconds or longer is logged as a warning at the default level.
+
 #### API Verbose Logging
 
 For debugging API communication issues, enable verbose logging to capture full request/response JSON:
