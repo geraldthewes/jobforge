@@ -1,6 +1,14 @@
 package githost
 
-import "testing"
+import (
+	"encoding/json"
+	"math/rand"
+	"net/url"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/quick"
+)
 
 func TestParseRepoURL(t *testing.T) {
 	tests := []struct {
@@ -25,6 +33,73 @@ func TestParseRepoURL(t *testing.T) {
 				t.Errorf("ParseRepoURL(%q) = %+v, want host %q owner %q name %q", tt.raw, repo, tt.host, tt.owner, tt.repo)
 			}
 		})
+	}
+}
+
+// generatedRepo is a random repository identity for testing/quick. Owners have
+// one to three segments, and segments include characters that URLs escape.
+type generatedRepo Repo
+
+func (generatedRepo) Generate(r *rand.Rand, _ int) reflect.Value {
+	segment := func() string {
+		alphabet := []rune("abcXYZ019-_. %+#?&é")
+		out := make([]rune, 1+r.Intn(12))
+		for i := range out {
+			out[i] = alphabet[r.Intn(len(alphabet))]
+		}
+		return string(out)
+	}
+	owner := make([]string, 1+r.Intn(3))
+	for i := range owner {
+		owner[i] = segment()
+	}
+	return reflect.ValueOf(generatedRepo{
+		Host:  []string{"github.com", "gitea.example.com"}[r.Intn(2)],
+		Owner: strings.Join(owner, "/"),
+		Name:  segment(),
+	})
+}
+
+func TestRepoURLRoundTrip(t *testing.T) {
+	property := func(g generatedRepo) bool {
+		want := Repo(g)
+		path := want.Owner + "/" + want.Name + ".git"
+		https := url.URL{Scheme: "https", Host: want.Host, Path: "/" + path}
+		for _, raw := range []string{https.String(), "git@" + want.Host + ":" + path} {
+			if got, err := ParseRepoURL(raw); err != nil || got != want {
+				t.Logf("ParseRepoURL(%q) = %+v, %v, want %+v", raw, got, err, want)
+				return false
+			}
+		}
+		for escaped, want := range map[string]string{want.EscapedOwner(): want.Owner, want.EscapedName(): want.Name} {
+			if got, err := url.PathUnescape(escaped); err != nil || got != want || strings.Contains(escaped, "/") {
+				t.Logf("PathUnescape(%q) = %q, %v, want %q from one path segment", escaped, got, err, want)
+				return false
+			}
+		}
+		return true
+	}
+	if err := quick.Check(property, nil); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestDecodePullRequestURLPrefersHTMLURL(t *testing.T) {
+	property := func(htmlURL, apiURL string) bool {
+		body, err := json.Marshal(map[string]string{"html_url": htmlURL, "url": apiURL})
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+		want := htmlURL
+		if want == "" {
+			want = apiURL
+		}
+		got, err := DecodePullRequestURL(body)
+		return got == want && (err != nil) == (want == "")
+	}
+	if err := quick.Check(property, nil); err != nil {
+		t.Error(err)
 	}
 }
 
