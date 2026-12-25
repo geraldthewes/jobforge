@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -812,6 +813,7 @@ func (s *Server) refreshLockedJob(job *types.Job) (*types.Job, error) {
 	}
 	oldStatus := job.Status
 	oldPhase := job.CurrentPhase
+	before := *job
 
 	updatedJob, err := s.nomadClient.UpdateJobStatus(job)
 	if err != nil {
@@ -820,8 +822,13 @@ func (s *Server) refreshLockedJob(job *types.Job) (*types.Job, error) {
 	if updatedJob.Status == types.StatusSucceeded && updatedJob.FollowUpJobID == "" {
 		s.maybeSubmitFollowUpBuild(updatedJob)
 	}
-	if err := s.storage.UpdateJob(updatedJob); err != nil {
-		s.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to update job in storage")
+	// Most refreshes of a running job find nothing new. Skip those writes, since
+	// the record includes the logs.
+	before.UpdatedAt = updatedJob.UpdatedAt
+	if !reflect.DeepEqual(before, *updatedJob) {
+		if err := s.storage.UpdateJob(updatedJob); err != nil {
+			s.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to update job in storage")
+		}
 	}
 	if updatedJob.Status != oldStatus || updatedJob.CurrentPhase != oldPhase {
 		s.logger.WithFields(logrus.Fields{

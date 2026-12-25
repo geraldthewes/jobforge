@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,6 +28,11 @@ type Client struct {
 		ReleaseLock(lockKey, sessionID string) error
 		GenerateImageLockKey(registryURL, imageName, branch string) string
 	}
+
+	// Full log heads of running agent jobs, by Nomad job ID and then by stream.
+	// A full head cannot change, so status updates read it only once.
+	agentLogHeads   map[string]map[string]string
+	agentLogHeadsMu sync.Mutex
 }
 
 // NewClient creates a new Nomad client
@@ -676,7 +682,7 @@ func (nc *Client) GetJobLogs(job *types.Job) (types.JobLogs, error) {
 	}
 
 	if job.AgentJobID != "" {
-		agentLogs, err := nc.getWindowedJobLogs(job.AgentJobID, "agent")
+		agentLogs, err := nc.getWindowedJobLogs(job.AgentJobID, "agent", nil)
 		if err != nil {
 			nc.logger.WithError(err).Warn("Failed to get agent logs")
 		} else {
@@ -761,7 +767,8 @@ func (nc *Client) KillJob(job *types.Job) error {
 				time.Sleep(2 * time.Second)
 			}
 		}
-		if err := nc.captureAgentLogs(job); err != nil {
+		nc.forgetAgentLogHeads(job.AgentJobID)
+		if err := nc.captureAgentLogs(job, nil); err != nil {
 			nc.logger.WithError(err).WithField("job_id", job.ID).Warn("Failed to capture agent logs after kill")
 		}
 		nc.storeAgentResult(job)

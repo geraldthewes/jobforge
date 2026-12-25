@@ -23,6 +23,7 @@ import (
 type fakeCluster struct {
 	mu          sync.Mutex
 	kv          map[string][]byte
+	jobWrites   int
 	registered  []string
 	allocStatus string
 	agentLog    string
@@ -44,6 +45,9 @@ func (f *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(path, "/v1/kv/")
 		switch r.Method {
 		case http.MethodPut:
+			if strings.HasPrefix(key, "test/jobs/") {
+				f.jobWrites++
+			}
 			f.kv[key] = body
 			reply(true)
 		case http.MethodDelete:
@@ -201,5 +205,27 @@ func TestAgentJobsCountTowardOwnerLimit(t *testing.T) {
 	storeAgentJob(t, s, types.StatusSucceeded)
 	if err := s.checkOwnerBuildLimit("factory"); err != nil {
 		t.Errorf("finished job counted toward the owner limit: %v", err)
+	}
+}
+
+func TestUnchangedRunningJobIsNotStoredAgain(t *testing.T) {
+	s, cluster := newFakeServer(t, "succeeded")
+	cluster.allocStatus = "running"
+	cluster.agentLog = "JOBFORGE_PHASE AGENT_RUNNING\n"
+	storeAgentJob(t, s, types.StatusAgentRunning)
+
+	getStatus(t, s) // stores the first log lines
+	writes := cluster.jobWrites
+	getStatus(t, s)
+	if cluster.jobWrites != writes {
+		t.Errorf("a status request without changes wrote the job record %d times, want 0", cluster.jobWrites-writes)
+	}
+
+	cluster.agentLog += "JOBFORGE_PHASE REVIEWING\n"
+	if resp := getStatus(t, s); resp.Status != types.StatusReviewing {
+		t.Errorf("status = %s, want REVIEWING", resp.Status)
+	}
+	if stored, err := s.storage.GetJob("job-1"); err != nil || stored.Status != types.StatusReviewing || len(stored.Logs.Agent) != 2 {
+		t.Errorf("stored job = %+v, err %v, want REVIEWING with 2 log lines", stored, err)
 	}
 }
