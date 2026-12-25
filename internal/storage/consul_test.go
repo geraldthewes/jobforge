@@ -30,6 +30,7 @@ type fakePair struct {
 // fakeConsul serves the parts of the Consul KV and session APIs that
 // ConsulStorage uses.
 type fakeConsul struct {
+	t        *testing.T
 	mu       sync.Mutex
 	kv       map[string]fakePair
 	sessions int
@@ -62,7 +63,12 @@ func (f *fakeConsul) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPut:
-		body, _ := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			f.t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if len(body) > consulMaxValueBytes {
 			http.Error(w, "value exceeds the size limit", http.StatusRequestEntityTooLarge)
 			return
@@ -107,7 +113,7 @@ func (f *fakeConsul) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newTestStorage(t *testing.T) (*ConsulStorage, *fakeConsul) {
 	t.Helper()
-	consul := &fakeConsul{kv: map[string]fakePair{}}
+	consul := &fakeConsul{t: t, kv: map[string]fakePair{}}
 	ts := httptest.NewServer(consul)
 	t.Cleanup(ts.Close)
 	cs, err := NewConsulStorage(strings.TrimPrefix(ts.URL, "http://"), "", "", "test")
