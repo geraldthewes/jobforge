@@ -752,7 +752,7 @@ The same job is in [examples/review-job.yaml](../examples/review-job.yaml).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `owner`, `repo_url`, `git_ref` | string | - | Required, but `review.pr` replaces `git_ref`. `git_ref` is a branch, a tag, or a commit that is on a branch or tag. `repo_url` is an `http(s)` URL without credentials. |
+| `owner`, `repo_url`, `git_ref` | string | - | Required, but `review.pr` replaces `git_ref`. `git_ref` is a branch, a tag, a commit that is on a branch or tag, or `HEAD` for the default branch. `repo_url` is an `http(s)` URL without credentials. |
 | `git_credentials_path` | string | - | Optional Vault path of the git credentials, as for other agent jobs. |
 | `agent.type` | string | - | `sourced-review`. |
 | `agent.image` | string | - | Required. An image with bash, git, jq and sourced-review, and with `gh` for `review.pr`. |
@@ -790,7 +790,7 @@ review:
 
 ### Config, secrets and result
 
-**Review config in Consul.** The models come from the Consul key `<CONSUL_KEY_PREFIX>/config/sourced_review`, a JSON sourced-review config. The service reads it on every submit, so a change needs no restart, and gives it to the job as a file. A submit fails and names the key when the value is missing, empty, or not a JSON object. `catalog_root` in it is ignored: the runner uses the image's `SOURCED_REVIEW_CATALOG_ROOT`, or `/opt/sourced-review`. Name credentials by environment variable (`credential_env`) in this config; do not put secret values in it, because anyone who can read the Nomad job can read it.
+**Review config in Consul.** The models come from the Consul key `<CONSUL_KEY_PREFIX>/config/sourced_review`, a JSON sourced-review config. The service reads it on every submit, so a change needs no restart, and gives it to the job as a file. A submit fails and names the key when the value is missing, empty, or not a JSON object; for a syntax error it gives the byte position. `catalog_root` in it is ignored: the runner uses the image's `SOURCED_REVIEW_CATALOG_ROOT`, or `/opt/sourced-review`. Name credentials by environment variable (`credential_env`) in this config; do not put secret values in it, because anyone who can read the Nomad job can read it.
 
 **Vault secrets.** Map these environment variables with `agent.vault_secrets`:
 
@@ -814,7 +814,7 @@ The container is a trust boundary. sourced-review runs the checks that the revie
 }
 ```
 
-`SUCCEEDED` means that the review finished and its report is in S3, whatever the verdict. Every other outcome is `FAILED`, including a finished review whose upload failed. `error` names the step (`setup`, `clone`, `checkout`, `configure`, `review` or `publish`), and the job log has the details.
+`SUCCEEDED` means that the review finished and its report is in S3, whatever the verdict. Every other outcome is `FAILED`, including a finished review whose upload failed. When a review finished but the service cannot read its result from the log, the job stays unfinished and keeps its lock while the service tries again, until `agent.timeout`. It then becomes `FAILED`, and `error` gives the S3 prefix where the report may be. `error` names the step (`setup`, `clone`, `checkout`, `configure`, `review` or `publish`), and the job log has the details.
 
 Only one review of a repository and `git_ref`, or of one pull request, runs at a time. A combined agent job on the same ref can run next to it. Review jobs count toward the per-owner job limit.
 

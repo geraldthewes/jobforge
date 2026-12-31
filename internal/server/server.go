@@ -905,7 +905,23 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 					oldStatus := freshJob.Status
 					oldPhase := freshJob.CurrentPhase
 
-					if nomad.JobExceededTimeout(freshJob, time.Now()) {
+					timedOut := nomad.JobExceededTimeout(freshJob, time.Now())
+					if timedOut && freshJob.Config.IsSourcedReview() {
+						// The review can be finished with a result that was not read yet.
+						// This refresh reads it or gives up, so only a job that still
+						// runs needs the kill below.
+						if _, err := s.refreshLockedJob(freshJob); err != nil {
+							s.logger.WithError(err).WithField("job_id", freshJob.ID).Warn("Failed to update review job at its timeout")
+						}
+						if freshJob.Status.IsTerminal() {
+							unlock()
+							continue
+						}
+						oldStatus = freshJob.Status
+						oldPhase = freshJob.CurrentPhase
+					}
+
+					if timedOut {
 						s.logger.WithFields(logrus.Fields{
 							"job_id": freshJob.ID,
 							"status": freshJob.Status,

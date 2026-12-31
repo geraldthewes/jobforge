@@ -61,7 +61,7 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 	lockKey, lockName := GenerateAgentLockKey(jobConfig.RepoURL, jobConfig.GitRef), "agent"
 	reviewConfig := ""
 	if jobConfig.IsSourcedReview() {
-		lockKey, lockName = generateReviewLockKey(jobConfig.RepoURL, jobConfig.SourceRef()), "review"
+		lockKey, lockName = generateReviewLockKey(jobConfig), "review"
 		var err error
 		if reviewConfig, err = nc.loadReviewConfig(); err != nil {
 			return nil, err
@@ -115,7 +115,8 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 
 	nc.logJobSpec(jobSpec, "agent")
 	if jobConfig.IsSourcedReview() {
-		// Added after logging: the config can hold tracing keys.
+		// Added after logging: the config belongs in Consul, not in the service's
+		// log. It names credentials by environment variable and holds no secrets.
 		task := jobSpec.TaskGroups[0].Tasks[0]
 		task.Templates = append(task.Templates, reviewConfigTemplate(reviewConfig))
 	}
@@ -394,13 +395,24 @@ func (nc *Client) updateAgentJobStatus(job *types.Job) (*types.Job, error) {
 		}
 		nc.storeAgentResult(job)
 		now := time.Now()
+		// The review runner exits 0 only after it printed its result, so a missing
+		// one means that the log could not be read. The report can be in S3.
+		unread := job.Config.IsSourcedReview() && job.AgentResult == nil
+		if unread && !JobExceededTimeout(job, now) {
+			nc.logger.WithField("job_id", job.ID).Warn("The review finished but its result could not be read; the next refresh tries again")
+			break
+		}
 		job.Status = types.StatusSucceeded
 		job.CurrentPhase = "agent"
-		if job.Config.IsSourcedReview() && (job.AgentResult == nil || job.AgentResult.S3URI == "") {
+		if unread {
+			job.Status = types.StatusFailed
+			job.FailedPhase = "agent"
+			job.Error = "Agent phase failed: the review finished, but its result could not be read before agent.timeout; the report may exist under " + reviewPublishURI(job.Config.Review.Publish) + "/"
+		} else if job.Config.IsSourcedReview() && job.AgentResult.S3URI == "" {
 			job.Status = types.StatusFailed
 			job.FailedPhase = "agent"
 			job.Error = "Agent phase failed: the review ended without an S3 URI, so no report was published"
-			if job.AgentResult != nil && job.AgentResult.Error != "" {
+			if job.AgentResult.Error != "" {
 				job.Error = "Agent phase failed: " + job.AgentResult.Error
 			}
 		}

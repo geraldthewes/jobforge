@@ -447,7 +447,8 @@ func handleSubmitJob(c *client.Client, args []string) error {
 	}
 
 	// Check for unpushed commits unless --no-git-check is specified
-	if !noGitCheck && jobConfig.RepoURL != "" {
+	// A pull request review does not depend on the local branch.
+	if !noGitCheck && jobConfig.RepoURL != "" && !jobConfig.IsPullRequestReview() {
 		if err := checkAndWarnUnpushedCommits(jobConfig, failOnGitCheck); err != nil {
 			return err
 		}
@@ -557,7 +558,7 @@ func checkAndWarnUnpushedCommits(jobConfig *types.JobConfig, failOnGitCheck bool
 	}
 
 	// Check for unpushed commits
-	status, err := git.CheckUnpushedCommits(cwd, jobConfig.SourceRef(), jobConfig.RepoURL)
+	status, err := git.CheckUnpushedCommits(cwd, jobConfig.GitRef, jobConfig.RepoURL)
 	if err != nil {
 		// Error checking, skip (don't block the build for git errors)
 		return nil

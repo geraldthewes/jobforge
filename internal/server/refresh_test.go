@@ -29,6 +29,7 @@ type fakeCluster struct {
 	specs       []*nomadapi.Job // the registered jobs, in the order of registered
 	allocStatus string
 	agentLog    string
+	logsDown    bool // reading a log fails
 }
 
 func (f *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +77,8 @@ func (f *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(body, &spec)
 		f.specs = append(f.specs, spec.Job)
 		reply(map[string]string{"EvalID": "eval"})
+	case strings.HasPrefix(path, "/v1/client/fs/logs/") && f.logsDown:
+		w.WriteHeader(http.StatusInternalServerError)
 	case strings.HasPrefix(path, "/v1/client/fs/logs/"):
 		if r.URL.Query().Get("type") == "stdout" {
 			reply(map[string]any{"Data": []byte(f.agentLog), "File": "stdout"})

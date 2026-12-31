@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,5 +65,42 @@ review:
 		if strings.Count(string(raw), "pull/123/head") != 2 || strings.Contains(string(raw), "unknown") {
 			t.Errorf("%s does not give the pull request as branch and git ref:\n%s", path, raw)
 		}
+	}
+}
+
+// Unpushed local commits say nothing about a pull request on GitHub.
+func TestUnpushedCommitCheckSkipsPullRequestReviews(t *testing.T) {
+	submitted := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		submitted++
+		if err := json.NewEncoder(w).Encode(types.SubmitJobResponse{JobID: "job-1"}); err != nil {
+			t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
+		}
+	}))
+	defer ts.Close()
+
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "pushed")
+	git("remote", "add", "origin", "https://github.com/example/service.git")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	git("branch", "-q", "--set-upstream-to=origin/main")
+	git("commit", "-q", "--allow-empty", "-m", "not pushed")
+	t.Chdir(dir)
+
+	const job = "{kind: agent, repo_url: 'https://github.com/example/service.git', agent: {type: sourced-review}, "
+	if err := handleSubmitJob(client.NewClient(ts.URL), []string{"--fail-on-git-check", job + "review: {pr: 123}}"}); err != nil || submitted != 1 {
+		t.Errorf("pull request review: error %v after %d submits, want it submitted", err, submitted)
+	}
+	if err := handleSubmitJob(client.NewClient(ts.URL), []string{"--fail-on-git-check", job + "git_ref: main}"}); err == nil || submitted != 1 {
+		t.Errorf("branch review: error %v after %d submits, want it stopped", err, submitted)
 	}
 }

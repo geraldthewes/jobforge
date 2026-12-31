@@ -33,7 +33,7 @@ func TestReviewConfigIsNotLogged(t *testing.T) {
 	defer ts.Close()
 	cfg := &config.Config{Nomad: config.NomadConfig{Address: ts.URL}}
 	cfg.Logging = config.LoggingConfig{Level: "debug", LogJobSpecs: true}
-	nc, err := NewClient(cfg, fakeReviewConfig{document: `{"langfuse":{"secret_key":"s3cret"}}`})
+	nc, err := NewClient(cfg, fakeReviewConfig{document: `{"default_connection":"only-in-config"}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestReviewConfigIsNotLogged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(spec), "PUBLISH_S3") || strings.Contains(string(spec)+log.String(), "s3cret") {
+	if !strings.Contains(string(spec), "PUBLISH_S3") || strings.Contains(string(spec)+log.String(), "only-in-config") {
 		t.Errorf("logged job spec must hold the job but not the review config:\n%s", spec)
 	}
 }
