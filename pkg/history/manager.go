@@ -74,8 +74,8 @@ func (m *Manager) WriteInitialMetadata(jobID string, config types.JobConfig) err
 		JobID:       jobID,
 		SubmittedAt: time.Now(),
 		Status:      types.StatusPending,
-		Branch:      extractBranch(config.GitRef),
-		GitRef:      config.GitRef,
+		Branch:      extractBranch(config.SourceRef()),
+		GitRef:      config.SourceRef(),
 		JobConfig:   config,
 	}
 
@@ -126,8 +126,8 @@ func (m *Manager) WriteCompleteMetadata(jobID string, job *types.Job, submittedA
 		StartedAt:   job.StartedAt,
 		CompletedAt: job.FinishedAt,
 		Status:      job.Status,
-		Branch:      extractBranch(job.Config.GitRef),
-		GitRef:      job.Config.GitRef,
+		Branch:      extractBranch(job.Config.SourceRef()),
+		GitRef:      job.Config.SourceRef(),
 		Error:       job.Error,
 		FailedPhase: job.FailedPhase,
 		JobConfig:   job.Config,
@@ -190,8 +190,8 @@ func (m *Manager) WriteStatusFile(jobID string, job *types.Job) error {
 	}
 
 	sb.WriteString(fmt.Sprintf("**Status**: %s %s\n", statusSymbol, job.Status))
-	sb.WriteString(fmt.Sprintf("**Branch**: %s\n", extractBranch(job.Config.GitRef)))
-	sb.WriteString(fmt.Sprintf("**Git Ref**: %s\n", job.Config.GitRef))
+	fmt.Fprintf(&sb, "**Branch**: %s\n", extractBranch(job.Config.SourceRef()))
+	fmt.Fprintf(&sb, "**Git Ref**: %s\n", job.Config.SourceRef())
 
 	if job.StartedAt != nil {
 		sb.WriteString(fmt.Sprintf("**Started**: %s\n", job.StartedAt.Format(time.RFC3339)))

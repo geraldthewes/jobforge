@@ -11,6 +11,7 @@ import (
 
 	nomadapi "github.com/hashicorp/nomad/api"
 
+	"nomad-mcp-builder/internal/githost"
 	"nomad-mcp-builder/pkg/types"
 )
 
@@ -63,10 +64,19 @@ func reviewJobEnv(job *types.Job) (map[string]string, error) {
 	if review == nil || review.Publish == nil {
 		return nil, fmt.Errorf("review jobs require review.publish")
 	}
+	prURL := ""
+	if review.PR != 0 {
+		repo, err := githost.ParseRepoURL(job.Config.RepoURL)
+		if err != nil {
+			return nil, err
+		}
+		prURL = fmt.Sprintf("https://github.com/%s/%s/pull/%d", repo.Owner, repo.Name, review.PR)
+	}
 	return map[string]string{
 		"JOB_ID":        job.ID,
 		"REPO_URL":      job.Config.RepoURL,
-		"GIT_REF":       job.Config.GitRef,
+		"GIT_REF":       job.Config.SourceRef(),
+		"REVIEW_PR_URL": prURL,
 		"REVIEW_BASE":   review.Base,
 		"NOTE_B64":      base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(job.Config.Agent.Task))),
 		"PUBLISH_S3":    "s3://" + review.Publish.Bucket + "/" + strings.Trim(review.Publish.Prefix, "/"),

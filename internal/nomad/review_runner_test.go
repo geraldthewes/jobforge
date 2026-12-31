@@ -112,6 +112,7 @@ done
 echo "review progress" >&2
 eval "$SR_STUB"
 `,
+		"bin/gh":                      "#!/bin/bash\nexit 0\n",
 		"secrets/sourced-review.json": `{"catalog_root":"/elsewhere","default_connection":"large {{ x }}"}`,
 	} {
 		if err := os.WriteFile(r.path(name), []byte(body), 0o755); err != nil {
@@ -130,6 +131,9 @@ eval "$SR_STUB"
 	r.git(t, "-C", seed, "commit", "-q", "--allow-empty", "-m", "on feature")
 	r.git(t, "-C", seed, "push", "-q", r.origin, "--all")
 	r.git(t, "-C", seed, "push", "-q", r.origin, "--tags")
+	r.git(t, "-C", seed, "checkout", "-q", "--detach", "main")
+	r.git(t, "-C", seed, "commit", "-q", "--allow-empty", "-m", "pull request")
+	r.git(t, "-C", seed, "push", "-q", r.origin, "HEAD:refs/pull/7/head")
 	refs := r.git(t, "-C", r.origin, "for-each-ref")
 	for i, entry := range extraEnv { // "$v1" stands for the tagged commit
 		extraEnv[i] = strings.Replace(entry, "GIT_REF=$v1", "GIT_REF="+r.git(t, "-C", seed, "rev-parse", "v1"), 1)
@@ -144,7 +148,7 @@ eval "$SR_STUB"
 		"NOMAD_SECRETS_DIR=" + r.path("secrets"),
 		"JOB_ID=job-123",
 		"REPO_URL=" + serveGit(t, r.root, password),
-		"GIT_REF=feature/one", "REVIEW_BASE=", "NOTE_B64=",
+		"GIT_REF=feature/one", "REVIEW_BASE=", "NOTE_B64=", "REVIEW_PR_URL=",
 		"PUBLISH_S3=s3://my-reviews/jobforge",
 		"AGENT_TIMEOUT=60",
 		"SR_STUB=echo '" + finishedReview + "'",
@@ -310,4 +314,64 @@ func TestReviewRunnerStopsAtTimeout(t *testing.T) {
 	if took := time.Since(start); took > 15*time.Second {
 		t.Errorf("the runner took %s to stop", took)
 	}
+}
+
+// sourced-review fetches the pull request's commits itself, from the clone URL
+// that the GitHub API reports, and calls gh.
+func TestReviewRunnerPullRequest(t *testing.T) {
+	const token = "to/k@n:1$x"
+	const prURL = "https://github.com/example/service/pull/7"
+	const stub = `printenv GH_TOKEN > "$ROOT/sr-gh-token"
+git -C "$ROOT/work/repo" fetch -q --no-tags -- "$REPO_URL" refs/pull/7/head:refs/sourced-review/x/head || exit 1
+git -C "$ROOT/work/repo" log -1 --format=%s refs/sourced-review/x/head > "$ROOT/sr-head"
+echo '` + finishedReview + `'`
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GIT_TOKEN", "GIT_PASSWORD"} {
+		t.Run(name, func(t *testing.T) {
+			r := runReview(t, token, name+"="+token, "REVIEW_PR_URL="+prURL, "GIT_REF=pull/7/head", "SR_STUB="+stub)
+			if r.err != nil || r.result.S3URI == "" {
+				t.Fatalf("result %+v, error %v\n%s", r.result, r.err, r.out)
+			}
+			if head := strings.TrimSpace(r.read(t, "sr-head")); head != "pull request" {
+				t.Errorf("fetched commit %q, want the pull request's", head)
+			}
+			if got := strings.TrimSpace(r.read(t, "sr-gh-token")); got != token {
+				t.Errorf("GH_TOKEN = %q, want the job's token", got)
+			}
+			args := r.read(t, "sr-args")
+			if !strings.Contains(args, " --pr "+prURL+" --source published ") || strings.Contains(args, "--branch") || strings.Contains(args, "--base") {
+				t.Errorf("sourced-review arguments = %q, want the published pull request", args)
+			}
+			for place, text := range map[string]string{
+				"output": r.out, "git arguments": r.read(t, "git-args"),
+				".git/config": r.read(t, "repo-git-config"), "sourced-review arguments": args,
+			} {
+				if strings.Contains(text, token) {
+					t.Errorf("the token is in the %s:\n%s", place, text)
+				}
+			}
+		})
+	}
+
+	t.Run("no token", func(t *testing.T) {
+		r := runReview(t, "", "REVIEW_PR_URL="+prURL)
+		if r.err == nil || !strings.Contains(r.result.Error, "no GitHub token") {
+			t.Errorf("result = %+v, error %v, want a failure about the token\n%s", r.result, r.err, r.out)
+		}
+	})
+	t.Run("no gh", func(t *testing.T) {
+		tools := t.TempDir() // a PATH without the developer's gh
+		for _, tool := range []string{"jq", "sleep", "cat", "git"} {
+			path, err := exec.LookPath(tool)
+			if err != nil {
+				t.Skipf("%s is not installed", tool)
+			}
+			if err := os.Symlink(path, filepath.Join(tools, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := runReview(t, "", "REVIEW_PR_URL="+prURL, "GH_TOKEN="+token, "PATH="+tools)
+		if r.err == nil || !strings.Contains(r.result.Error, "no gh") {
+			t.Errorf("result = %+v, error %v, want a failure about gh\n%s", r.result, r.err, r.out)
+		}
+	})
 }
