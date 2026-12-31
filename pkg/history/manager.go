@@ -58,12 +58,12 @@ func (m *Manager) CreateBuildDirectory(jobID string) error {
 
 // InitialMetadata represents initial metadata written at job submission
 type InitialMetadata struct {
-	JobID       string              `yaml:"job_id"`
-	SubmittedAt time.Time           `yaml:"submitted_at"`
-	Status      types.JobStatus     `yaml:"status"`
-	Branch      string              `yaml:"branch"`
-	GitRef      string              `yaml:"git_ref"`
-	JobConfig   types.JobConfig     `yaml:"job_config"`
+	JobID       string          `yaml:"job_id"`
+	SubmittedAt time.Time       `yaml:"submitted_at"`
+	Status      types.JobStatus `yaml:"status"`
+	Branch      string          `yaml:"branch"`
+	GitRef      string          `yaml:"git_ref"`
+	JobConfig   types.JobConfig `yaml:"job_config"`
 }
 
 // WriteInitialMetadata writes initial metadata at job submission time
@@ -94,18 +94,18 @@ func (m *Manager) WriteInitialMetadata(jobID string, config types.JobConfig) err
 
 // CompleteMetadata represents complete metadata written after job completion
 type CompleteMetadata struct {
-	JobID        string              `yaml:"job_id"`
-	SubmittedAt  time.Time           `yaml:"submitted_at"`
-	StartedAt    *time.Time          `yaml:"started_at,omitempty"`
-	CompletedAt  *time.Time          `yaml:"completed_at,omitempty"`
-	Status       types.JobStatus     `yaml:"status"`
-	Branch       string              `yaml:"branch"`
-	GitRef       string              `yaml:"git_ref"`
-	Purpose      string              `yaml:"purpose,omitempty"`
-	Error        string              `yaml:"error,omitempty"`
-	FailedPhase  string              `yaml:"failed_phase,omitempty"`
-	JobConfig    types.JobConfig     `yaml:"job_config"`
-	Phases       map[string]PhaseInfo `yaml:"phases,omitempty"`
+	JobID       string               `yaml:"job_id"`
+	SubmittedAt time.Time            `yaml:"submitted_at"`
+	StartedAt   *time.Time           `yaml:"started_at,omitempty"`
+	CompletedAt *time.Time           `yaml:"completed_at,omitempty"`
+	Status      types.JobStatus      `yaml:"status"`
+	Branch      string               `yaml:"branch"`
+	GitRef      string               `yaml:"git_ref"`
+	Purpose     string               `yaml:"purpose,omitempty"`
+	Error       string               `yaml:"error,omitempty"`
+	FailedPhase string               `yaml:"failed_phase,omitempty"`
+	JobConfig   types.JobConfig      `yaml:"job_config"`
+	Phases      map[string]PhaseInfo `yaml:"phases,omitempty"`
 }
 
 // PhaseInfo represents information about a completed phase
@@ -185,7 +185,7 @@ func (m *Manager) WriteStatusFile(jobID string, job *types.Job) error {
 	if job.Status == types.StatusFailed {
 		statusSymbol = "❌"
 	} else if job.Status == types.StatusPending || job.Status == types.StatusBuilding ||
-	           job.Status == types.StatusTesting || job.Status == types.StatusPublishing {
+		job.Status == types.StatusTesting || job.Status == types.StatusPublishing {
 		statusSymbol = "⏳"
 	}
 
@@ -259,15 +259,15 @@ func (m *Manager) WritePhaseLogs(jobID, phase string, logs []string) error {
 
 // HistoryEntry represents an entry in the history.md file
 type HistoryEntry struct {
-	JobID       string
-	Branch      string
-	GitRef      string
-	Timestamp   time.Time
-	Status      types.JobStatus
-	Duration    time.Duration
-	Purpose     string
-	ImageTags   []string
-	Error       string
+	JobID     string
+	Branch    string
+	GitRef    string
+	Timestamp time.Time
+	Status    types.JobStatus
+	Duration  time.Duration
+	Purpose   string
+	ImageTags []string
+	Error     string
 }
 
 // UpdateHistoryFile prepends a new entry to the history.md file
