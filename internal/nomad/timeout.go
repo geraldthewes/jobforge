@@ -38,11 +38,15 @@ func JobDeadline(job *types.Job) (time.Time, bool) {
 	if job.StartedAt != nil && !job.StartedAt.IsZero() {
 		start = *job.StartedAt
 	}
-	limit := defaultAgentTimeout
+	return start.Add(agentTimeout(job)), true
+}
+
+// agentTimeout is the job's agent.timeout, or the default when it is unset.
+func agentTimeout(job *types.Job) time.Duration {
 	if job.Config.Agent != nil && job.Config.Agent.Timeout.Std() > 0 {
-		limit = job.Config.Agent.Timeout.Std()
+		return job.Config.Agent.Timeout.Std()
 	}
-	return start.Add(limit), true
+	return defaultAgentTimeout
 }
 
 // JobExceededTimeout reports whether now is past the job deadline.

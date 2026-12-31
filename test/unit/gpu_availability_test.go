@@ -28,6 +28,10 @@ func (m *MockStorage) GenerateImageLockKey(registryURL, imageName, branch string
 	return "mock-lock-key"
 }
 
+func (m *MockStorage) GetConfiguration(key string) (string, error) {
+	return "{}", nil
+}
+
 // createTestClient creates a nomad client with mock storage for testing
 func createTestClient(t *testing.T) *nomad.Client {
 	cfg := &config.Config{

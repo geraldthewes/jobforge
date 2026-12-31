@@ -27,6 +27,7 @@ type Client struct {
 		AcquireLockWithMetadata(lockKey string, timeout time.Duration, metadata *types.LockMetadata) (string, error)
 		ReleaseLock(lockKey, sessionID string) error
 		GenerateImageLockKey(registryURL, imageName, branch string) string
+		GetConfiguration(key string) (string, error)
 	}
 
 	// Full log heads of running agent jobs, by Nomad job ID and then by stream.
@@ -41,6 +42,7 @@ func NewClient(cfg *config.Config, storage interface {
 	AcquireLockWithMetadata(lockKey string, timeout time.Duration, metadata *types.LockMetadata) (string, error)
 	ReleaseLock(lockKey, sessionID string) error
 	GenerateImageLockKey(registryURL, imageName, branch string) string
+	GetConfiguration(key string) (string, error)
 }) (*Client, error) {
 	nomadConfig := nomadapi.DefaultConfig()
 	nomadConfig.Address = cfg.Nomad.Address

@@ -1372,6 +1372,13 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 	if config.Agent == nil {
 		return fmt.Errorf("agent configuration is required when kind is agent")
 	}
+	switch config.Agent.Type {
+	case "":
+	case types.AgentTypeSourcedReview:
+		return validateReviewJobConfig(config)
+	default:
+		return fmt.Errorf("agent.type must be %q, or omitted for the combined pipeline", types.AgentTypeSourcedReview)
+	}
 	agent := config.Agent
 	hasTask := strings.TrimSpace(agent.Task) != ""
 	hasTaskPath := strings.TrimSpace(agent.TaskPath) != ""
@@ -1438,6 +1445,54 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 
 	types.ApplyAgentDefaults(config)
 	return nil
+}
+
+// validateReviewJobConfig validates what validateAgentJobConfig has not yet
+// checked for a review-only job.
+func validateReviewJobConfig(config *types.JobConfig) error {
+	agent := config.Agent
+	review := config.Review
+	if review == nil {
+		review = &types.ReviewConfig{}
+	}
+	if strings.TrimSpace(agent.Image) == "" {
+		return fmt.Errorf("agent.image is required")
+	}
+	if review.Publish == nil || strings.TrimSpace(review.Publish.Bucket) == "" {
+		return fmt.Errorf("review.publish.bucket is required when agent.type is %s", agent.Type)
+	}
+	if strings.ContainsAny(review.Publish.Bucket, "/: ") {
+		return fmt.Errorf("review.publish.bucket must be a bucket name without a path; use review.publish.prefix")
+	}
+	if strings.Trim(review.Publish.Prefix, "/ ") == "" {
+		return fmt.Errorf("review.publish.prefix is required when agent.type is %s", agent.Type)
+	}
+	if agent.Timeout.Std() < 0 {
+		return fmt.Errorf("agent.timeout must not be negative; zero uses the default 60m")
+	}
+	for _, field := range []struct {
+		name string
+		set  bool
+	}{
+		{"output", config.Output != nil},
+		{"agent.task_path", agent.TaskPath != ""},
+		{"agent.cli", agent.CLI != ""},
+		{"agent.model", agent.Model != ""},
+		{"agent.command_template", agent.CommandTemplate != ""},
+		{"agent.step_timeout", agent.StepTimeout != nil},
+		{"agent.follow_up_build", agent.FollowUpBuild != nil},
+		{"review.connection", review.Connection != types.ReviewConnection{}},
+		{"review.check", review.Check != ""},
+		{"review.fix_on", len(review.FixOn.Dispositions) > 0 || review.FixOn.BlocksMerge != nil || len(review.FixOn.Severities) > 0},
+		{"review.on_insufficient_evidence", review.OnInsufficientEvidence != ""},
+		{"review.max_iterations", review.MaxIterations != 0},
+		{"review.catalog_root", review.CatalogRoot != ""},
+	} {
+		if field.set {
+			return fmt.Errorf("%s is not supported when agent.type is %s", field.name, agent.Type)
+		}
+	}
+	return validateVaultSecrets("agent", agent.VaultSecrets, agent.VaultPolicies)
 }
 
 // validateAgentRepoURL accepts only what the agent runner can clone: an http(s)
@@ -1954,7 +2009,9 @@ func (s *Server) sendWebhook(job *types.Job, event types.WebhookEvent) {
 		payload.PRURL = job.AgentResult.PRURL
 		payload.Verdict = job.AgentResult.Verdict
 		payload.Iterations = job.AgentResult.Iterations
-		payload.FindingsCount = job.AgentResult.FindingsCount
+		payload.FindingsCount = &job.AgentResult.FindingsCount
+		payload.RunID = job.AgentResult.RunID
+		payload.S3URI = job.AgentResult.S3URI
 	}
 
 	// Calculate duration using job start/end times

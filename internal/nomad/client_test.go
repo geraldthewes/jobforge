@@ -23,6 +23,7 @@ func (fakeLocks) ReleaseLock(string, string) error { return nil }
 func (fakeLocks) GenerateImageLockKey(registryURL, imageName, branch string) string {
 	return "image-" + imageName
 }
+func (fakeLocks) GetConfiguration(string) (string, error) { return "{}", nil }
 
 func TestCreateJobRoutesByKind(t *testing.T) {
 	var registered string
