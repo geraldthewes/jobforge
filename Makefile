@@ -33,7 +33,7 @@ GOARCH=$(shell go env GOARCH)
 DOCKER_REGISTRY?=${REGISTRY_URL}
 DOCKER_TAG=${DOCKER_REGISTRY}/${IMAGE_NAME}:${VERSION}
 
-.PHONY: help build clean test lint hooks docker-build docker-scan docker-push agent-build agent-push deploy-dev deploy-prod
+.PHONY: help build clean test lint hooks docker-build docker-scan docker-push agent-build agent-push job-base-build job-base-push deploy-dev deploy-prod
 
 # Default target
 help: ## Show this help message
@@ -188,6 +188,16 @@ agent-push: agent-build ## Rebuild, scan and push the agent image (requires REGI
 	@$(MAKE) --no-print-directory docker-scan IMAGE_NAME=jobforge-agent VERSION=latest
 	@docker tag jobforge-agent:latest $${REGISTRY_URL:?set REGISTRY_URL}/jobforge-agent:latest
 	@docker push $${REGISTRY_URL}/jobforge-agent:latest
+
+job-base-build: ## Build and check the job base image
+	@echo "Building job base image: jobforge-job-base:latest"
+	@docker build -t jobforge-job-base:latest deploy/job-base
+	@deploy/job-base/check.sh jobforge-job-base:latest
+
+job-base-push: job-base-build ## Build, scan and push the job base image (requires REGISTRY_URL)
+	@$(MAKE) --no-print-directory docker-scan IMAGE_NAME=jobforge-job-base VERSION=latest
+	@docker tag jobforge-job-base:latest $${REGISTRY_URL:?set REGISTRY_URL}/jobforge-job-base:latest
+	@docker push $${REGISTRY_URL}/jobforge-job-base:latest
 
 docker-run: ## Run Docker container locally
 	@echo "Running Docker container..."

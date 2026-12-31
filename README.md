@@ -67,6 +67,27 @@ The agent container is a trust boundary: the git token, and any model credential
 
 Webhooks emit `agent.completed` and `agent.failed` in addition to the existing job events. Logs stored in Consul, for build jobs too, keep the head and the tail when they are too large for Consul's value size limit. `agent.timeout` (default 60m) is enforced by killing the Nomad job when the deadline passes. Agent jobs count toward the per-owner job limit.
 
+### Job base image
+
+`jobforge-job-base` is the runtime to build agent job images from. [deploy/job-base/Dockerfile](deploy/job-base/Dockerfile) holds bash, git, curl, jq, GNU `timeout`, CA certificates, Python, the unprivileged user `agent` (uid 1000), and the directories `/work` and `/alloc`, which that user can write. It has no coding agent, sourced-review, git-host CLI, cluster config or credentials. The combined agent image above does not use it.
+
+```bash
+make job-base-build                                      # build and check
+REGISTRY_URL=registry.cluster:5000 make job-base-push    # build, check, scan with Trivy and push
+```
+
+To extend it, install as root and switch back to `agent`:
+
+```dockerfile
+FROM registry.cluster:5000/jobforge-job-base:latest
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+USER agent
+```
+
+Pin the base by digest (`@sha256:...`) for repeatable builds. `apt-get` in the derived image uses the same Debian snapshot as the base. Do not bake in cluster config or credentials; the job supplies them at run time. To pick up security fixes, raise the pins in the base Dockerfile, push it, and rebuild the images that start from it.
+
 ## API Endpoints
 
 The service provides two ways to interact with it:
@@ -1458,7 +1479,7 @@ This installs golangci-lint, gitleaks and govulncheck, and points git at `.githo
 - **pre-commit**: `gofmt` on staged Go files, golangci-lint (including gosec) on changes since `HEAD`, and gitleaks on staged changes. Lint looks at the working tree, so unstaged edits are checked too.
 - **pre-push**: unit tests with `-race` (same packages as CI) and govulncheck.
 
-Skip once with `--no-verify`. CI still runs the unit tests and lint on every pull request, builds the agent image with an empty stand-in for sourced-review, and fails when total coverage drops below `MIN_COVERAGE` in `.github/workflows/ci.yml`.
+Skip once with `--no-verify`. CI still runs the unit tests and lint on every pull request, builds the agent image with an empty stand-in for sourced-review, builds and checks the job base image, and fails when total coverage drops below `MIN_COVERAGE` in `.github/workflows/ci.yml`.
 
 `make docker-push` scans the image with Trivy (`make docker-scan`) before pushing, and stops on HIGH or CRITICAL vulnerabilities that have a fix.
 
