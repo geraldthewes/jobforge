@@ -1,8 +1,9 @@
 name: CI
 
-# Unit tests, lint and a check that the agent image builds. Images are built for
-# use and deployed locally with `make docker-push`, `make agent-push` and
-# `make nomad-restart`; test/integration runs against the deployed service.
+# Unit tests, lint and checks that the agent and job base images build. Images are
+# built for use and deployed locally with `make docker-push`, `make agent-push`,
+# `make job-base-push` and `make nomad-restart`; test/integration runs against the
+# deployed service.
 on:
   push:
     branches: [ main ]
@@ -74,3 +75,14 @@ jobs:
 
     - name: Build the image
       run: docker build -f deploy/agent/Dockerfile -t jobforge-agent:ci agent-context
+
+  job-base-image:
+    name: Build Job Base Image
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Build and check the image
+      run: make job-base-build
