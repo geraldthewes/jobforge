@@ -1,4 +1,4 @@
-# Sample review job: reviews a branch and publishes the report to S3. It does not
+# Sample review job: reviews a branch or a GitHub pull request and publishes the report to S3. It does not
 # commit, push or open a pull request. Submit with:
 #   jobforge submit-job examples/review-job.yaml
 #
@@ -7,7 +7,7 @@
 kind: agent
 owner: factory
 repo_url: https://github.com/example/service.git
-git_ref: my-branch            # branch, tag or commit
+git_ref: my-branch            # branch, tag or commit; omit with review.pr
 
 agent:
   type: sourced-review
@@ -17,7 +17,7 @@ agent:
   vault_policies:
     - nomad-build-service
   vault_secrets:
-    # Omit for a public repository.
+    # Omit for a branch of a public repository. review.pr always needs it.
     - path: secret/data/git/github
       fields:
         token: GH_TOKEN
@@ -31,6 +31,8 @@ agent:
 
 review:
   base: main                  # default: the repository's default branch
+  # Review GitHub pull request 123 instead. Remove git_ref and base.
+  # pr: 123
   publish:
     bucket: my-reviews
     prefix: jobforge          # the report goes to s3://my-reviews/jobforge/<run id>/

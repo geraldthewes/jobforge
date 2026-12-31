@@ -61,7 +61,7 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 	lockKey, lockName := GenerateAgentLockKey(jobConfig.RepoURL, jobConfig.GitRef), "agent"
 	reviewConfig := ""
 	if jobConfig.IsSourcedReview() {
-		lockKey, lockName = generateReviewLockKey(jobConfig.RepoURL, jobConfig.GitRef), "review"
+		lockKey, lockName = generateReviewLockKey(jobConfig.RepoURL, jobConfig.SourceRef()), "review"
 		var err error
 		if reviewConfig, err = nc.loadReviewConfig(); err != nil {
 			return nil, err
@@ -79,7 +79,7 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 		Owner:       jobConfig.Owner,
 		RegistryURL: repoIdentity,
 		ImageName:   lockName,
-		GitRef:      jobConfig.GitRef,
+		GitRef:      jobConfig.SourceRef(),
 	}
 
 	sessionID, err := nc.storage.AcquireLockWithMetadata(lockKey, lockTTL, lockMetadata)
@@ -88,7 +88,7 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 			"lock_key": lockKey,
 			"job_id":   jobID,
 			"repo":     repoIdentity,
-			"git_ref":  jobConfig.GitRef,
+			"git_ref":  jobConfig.SourceRef(),
 		}).Warn("Failed to acquire agent lock - another agent job may be in progress")
 		return nil, fmt.Errorf("cannot start agent job: %w", err)
 	}

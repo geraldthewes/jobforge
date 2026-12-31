@@ -14,7 +14,7 @@ The system enables users and coding agents to submit Docker image build jobs rem
 - **Semantic Versioning**: Automatic patch incrementing with branch-aware tagging
 - **Three-Phase Build Pipeline**: Build → Test → Publish workflow orchestration
 - **Agent Jobs**: One Nomad allocation runs opencode, sourced-review, and opens a GitHub or Gitea pull request
-- **Review Jobs**: One Nomad allocation reviews a branch with sourced-review and publishes the report to S3
+- **Review Jobs**: One Nomad allocation reviews a branch or a GitHub pull request with sourced-review and publishes the report to S3
 - **Rootless Buildah Integration**: Secure, daemonless container building
 - **Private Registry Workflow**: Intermediate image handling via private registries
 - **Consul/Vault Integration**: Configuration and secret management
@@ -73,9 +73,11 @@ Webhooks emit `agent.completed` and `agent.failed` in addition to the existing j
 An agent job with `agent.type: sourced-review` only reviews: it clones `git_ref`, runs sourced-review against `review.base` (default: the repository's default branch), uploads the report to S3, and stops. It never commits, pushes, or opens a pull request.
 
 ```bash
-jobforge submit-job examples/review-job.yaml --watch
+jobforge submit-job --watch examples/review-job.yaml
 jobforge get-status <job-id>    # result: run_id, verdict, findings_count, s3_uri
 ```
+
+To review a GitHub pull request with its description, comments and CI results, set `review.pr: 123` instead of `git_ref` and `review.base`. The image then needs `gh`, and the job a GitHub token. Changes on Forgejo and Gitea are reviewed as a branch.
 
 It needs:
 

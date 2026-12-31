@@ -719,7 +719,7 @@ func (cs *ConsulStorage) GetActiveJobsForOwner(owner string) ([]types.ActiveJobI
 				JobID:     job.ID,
 				Status:    job.Status,
 				ImageName: job.Config.ImageName,
-				GitRef:    job.Config.GitRef,
+				GitRef:    job.Config.SourceRef(),
 				LockKey:   job.LockKey,
 			}
 			if job.StartedAt != nil {

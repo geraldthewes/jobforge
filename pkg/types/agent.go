@@ -1,5 +1,7 @@
 package types
 
+import "fmt"
+
 // Job kind values. Empty kind is treated as a build job.
 const (
 	JobKindBuild = "build"
@@ -92,6 +94,9 @@ type ReviewConfig struct {
 	// CatalogRoot is the sourced-review checkout that contains catalog/.
 	// It overrides the image default (/opt/sourced-review).
 	CatalogRoot string `json:"catalog_root,omitempty" yaml:"catalog_root,omitempty"`
+	// PR is the GitHub pull request that a review job reviews. It replaces the
+	// job's GitRef and Base.
+	PR int `json:"pr,omitempty" yaml:"pr,omitempty"`
 	// Publish is where a review job (agent.type: sourced-review) puts its report.
 	Publish *ReviewPublish `json:"publish,omitempty" yaml:"publish,omitempty"`
 }
@@ -146,6 +151,15 @@ func (c *JobConfig) IsAgent() bool {
 // IsSourcedReview reports whether the job only runs a review.
 func (c *JobConfig) IsSourcedReview() bool {
 	return c.IsAgent() && c.Agent != nil && c.Agent.Type == AgentTypeSourcedReview
+}
+
+// SourceRef names what the job works on: its git_ref, or the ref that GitHub
+// keeps for the pull request of a review job.
+func (c *JobConfig) SourceRef() string {
+	if c.IsSourcedReview() && c.Review != nil && c.Review.PR != 0 {
+		return fmt.Sprintf("pull/%d/head", c.Review.PR)
+	}
+	return c.GitRef
 }
 
 // ApplyAgentDefaults fills unset agent, review, and output fields of a combined job.

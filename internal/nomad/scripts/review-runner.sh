@@ -98,9 +98,17 @@ WATCHDOG_PID=$!
 echo "JOBFORGE_PHASE AGENT_RUNNING"
 echo "review job ${JOB_ID}: ${GIT_REF} of ${REPO_URL}"
 
+TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-${GITEA_TOKEN:-${GIT_TOKEN:-${GIT_PASSWORD:-}}}}}"
+if [ -n "$REVIEW_PR_URL" ]; then
+  # sourced-review reads the pull request with gh, which needs a token even for a
+  # public repository and takes it from GH_TOKEN.
+  command -v gh >/dev/null || fail "review.pr needs the GitHub CLI, and the image has no gh"
+  [ -n "$TOKEN" ] || fail "review.pr needs a GitHub token, and the job has no GitHub token; set GH_TOKEN in agent.vault_secrets, or git_credentials_path"
+  export GH_TOKEN="$TOKEN"
+fi
+
 step clone
 export GIT_TERMINAL_PROMPT=0
-TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-${GITEA_TOKEN:-${GIT_TOKEN:-${GIT_PASSWORD:-}}}}}"
 if [ -n "$TOKEN" ]; then
   # Git asks this helper only when the server wants credentials, and only for the
   # host of REPO_URL. The token stays in the environment: it is in no argument,
@@ -116,22 +124,29 @@ if [ -n "$TOKEN" ]; then
   export GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 fi
 run git clone --no-checkout "$REPO_URL" "$REPO"
-unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 JOBFORGE_GIT_USER JOBFORGE_GIT_PASSWORD
+if [ -n "$REVIEW_PR_URL" ]; then
+  # sourced-review fetches the pull request's commits into this clone and checks
+  # them out elsewhere, so it still needs the credential helper.
+  target=(--pr "$REVIEW_PR_URL" --source published)
+else
+  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 JOBFORGE_GIT_USER JOBFORGE_GIT_PASSWORD
 
-step checkout
-head="$(resolve_ref "$GIT_REF")" || fail "git_ref ${GIT_REF} is not a branch, tag or commit of the repository"
-if [ -n "$REVIEW_BASE" ]; then
-  base="$(resolve_ref "$REVIEW_BASE")" || fail "review.base ${REVIEW_BASE} is not a branch, tag or commit of the repository"
-else
-  base="$(git -C "$REPO" symbolic-ref --short refs/remotes/origin/HEAD)" || fail "the repository has no default branch; set review.base"
-fi
-# sourced-review takes a branch that is checked out, or HEAD.
-if [[ "$head" == origin/* ]]; then
-  branch="${head#origin/}"
-  run git -C "$REPO" checkout --quiet --no-track -B "$branch" "$head"
-else
-  branch="HEAD"
-  run git -C "$REPO" checkout --quiet --detach "$head"
+  step checkout
+  head="$(resolve_ref "$GIT_REF")" || fail "git_ref ${GIT_REF} is not a branch, tag or commit of the repository"
+  if [ -n "$REVIEW_BASE" ]; then
+    base="$(resolve_ref "$REVIEW_BASE")" || fail "review.base ${REVIEW_BASE} is not a branch, tag or commit of the repository"
+  else
+    base="$(git -C "$REPO" symbolic-ref --short refs/remotes/origin/HEAD)" || fail "the repository has no default branch; set review.base"
+  fi
+  # sourced-review takes a branch that is checked out, or HEAD.
+  if [[ "$head" == origin/* ]]; then
+    branch="${head#origin/}"
+    run git -C "$REPO" checkout --quiet --no-track -B "$branch" "$head"
+  else
+    branch="HEAD"
+    run git -C "$REPO" checkout --quiet --detach "$head"
+  fi
+  target=(--branch "$branch" --base "$base")
 fi
 
 step configure
@@ -148,7 +163,7 @@ fi
 echo "JOBFORGE_PHASE REVIEWING"
 step review
 rc=0
-run sourced-review run --repo "$REPO" --branch "$branch" --base "$base" --no-tui \
+run sourced-review run --repo "$REPO" "${target[@]}" --no-tui \
   --publish-s3 "$PUBLISH_S3" --artifact-dir "$ARTIFACTS" --on-failed-work proceed \
   "${note[@]}" > "$RESULT" || rc=$?
 

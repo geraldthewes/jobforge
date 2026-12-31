@@ -573,7 +573,7 @@ X-Webhook-Signature: sha256=<hmac-signature>  # If webhook_secret is configured
 | `duration` | number (nanoseconds) | Total job duration (if completed) |
 | `owner` | string | Job owner from config |
 | `repo_url` | string | Git repository URL |
-| `git_ref` | string | Git branch/tag/commit |
+| `git_ref` | string | Git branch/tag/commit, or `pull/<number>/head` for a review job with `review.pr` |
 | `image_name` | string | Docker image name |
 | `image_tags` | array[string] | Applied image tags |
 | `phase` | string | Current or failed phase: `build`, `test`, `publish` |
@@ -719,7 +719,7 @@ For Gitea, set `output.provider: gitea` and `output.api_url` to the server root.
 
 ## Review jobs
 
-An agent job with `agent.type: sourced-review` clones the repository, runs one [sourced-review](https://github.com/geraldthewes/sourced-review) of `git_ref` against a base, publishes the report to S3, and stops. It never commits, pushes, or opens a pull request. The container is unprivileged and has no Docker socket.
+An agent job with `agent.type: sourced-review` clones the repository, runs one [sourced-review](https://github.com/geraldthewes/sourced-review) of `git_ref` against a base, or of a [GitHub pull request](#review-a-github-pull-request), publishes the report to S3, and stops. It never commits, pushes, or opens a pull request. The container is unprivileged and has no Docker socket.
 
 ```yaml
 kind: agent
@@ -752,19 +752,43 @@ The same job is in [examples/review-job.yaml](../examples/review-job.yaml).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `owner`, `repo_url`, `git_ref` | string | - | Required. `git_ref` is a branch, a tag, or a commit that is on a branch or tag. `repo_url` is an `http(s)` URL without credentials. |
+| `owner`, `repo_url`, `git_ref` | string | - | Required, but `review.pr` replaces `git_ref`. `git_ref` is a branch, a tag, or a commit that is on a branch or tag. `repo_url` is an `http(s)` URL without credentials. |
 | `git_credentials_path` | string | - | Optional Vault path of the git credentials, as for other agent jobs. |
 | `agent.type` | string | - | `sourced-review`. |
-| `agent.image` | string | - | Required. An image with bash, git, jq and sourced-review. |
+| `agent.image` | string | - | Required. An image with bash, git, jq and sourced-review, and with `gh` for `review.pr`. |
 | `agent.task` | string | - | Optional operator note: what the review should look for. |
 | `agent.timeout` | duration | `60m` | The only deadline. There is no step timeout. |
 | `agent.vault_policies`, `agent.vault_secrets` | array | - | Secrets for the review, see below. |
 | `agent.resource_limits` | object | 2000 CPU / 4096 MB / 20480 MB | CPU MHz, memory MB, disk MB. |
 | `review.base` | string | the repository's default branch | Branch, tag or commit to compare with. |
+| `review.pr` | int | - | Number of a GitHub pull request to review instead of `git_ref`. |
 | `review.publish.bucket` | string | - | Required. S3 bucket name. |
 | `review.publish.prefix` | string | - | Required. The report goes to `s3://BUCKET/PREFIX/<run id>/`. |
 
 The fields that only the combined pipeline uses are rejected: `output`, `agent.task_path`, `agent.cli`, `agent.model`, `agent.command_template`, `agent.step_timeout`, `agent.follow_up_build`, and every other `review` field.
+
+### Review a GitHub pull request
+
+Set `review.pr` instead of `git_ref` and `review.base`. The review then covers the pull request as published on GitHub, with its description, comments and CI results:
+
+```yaml
+repo_url: https://github.com/example/service.git
+agent:
+  type: sourced-review
+  # image, timeout, vault_policies and vault_secrets as above
+review:
+  pr: 123
+  publish:
+    bucket: my-reviews
+    prefix: jobforge
+```
+
+- `review.pr` together with `git_ref` or `review.base` is rejected. That includes a `git_ref` from a `-global` file.
+- `repo_url` must be the pull request's base repository, on `https://github.com`. Review a Forgejo or Gitea change with `git_ref` and `review.base`.
+- The image needs the GitHub CLI `gh`, and the job needs a GitHub token, also for a public repository. The token can come from any source in the table below; the runner gives it to `gh` as `GH_TOKEN`. It must be able to read the repository's contents, pull requests and Actions. The runner stops with an error when either is missing.
+- Status shows `review.pr` in the config. The webhook `git_ref`, the locks, the active jobs, the history files and the job log name the pull request as `pull/123/head`, the ref that GitHub keeps for it.
+
+### Config, secrets and result
 
 **Review config in Consul.** The models come from the Consul key `<CONSUL_KEY_PREFIX>/config/sourced_review`, a JSON sourced-review config. The service reads it on every submit, so a change needs no restart, and gives it to the job as a file. A submit fails and names the key when the value is missing, empty, or not a JSON object. `catalog_root` in it is ignored: the runner uses the image's `SOURCED_REVIEW_CATALOG_ROOT`, or `/opt/sourced-review`. Name credentials by environment variable (`credential_env`) in this config; do not put secret values in it, because anyone who can read the Nomad job can read it.
 
@@ -772,7 +796,7 @@ The fields that only the combined pipeline uses are rejected: `output`, `agent.t
 
 | Variable | Needed for |
 |----------|------------|
-| `GH_TOKEN`, `GITHUB_TOKEN`, `GITEA_TOKEN`, or `git_credentials_path` | Cloning a private repository from GitHub, Gitea or Forgejo. The first one that is set is used. A token that can read the repository is enough. Public repositories need none. |
+| `GH_TOKEN`, `GITHUB_TOKEN`, `GITEA_TOKEN`, or `git_credentials_path` | Cloning a private repository from GitHub, Gitea or Forgejo. The first one that is set is used. A token that can read the repository is enough. Public repositories need none, except with `review.pr`. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` | Uploading the report. Add `AWS_SESSION_TOKEN` for temporary keys and `AWS_ENDPOINT_URL_S3` for an S3-compatible server. |
 | The `credential_env` names in the Consul config | Models that need an API key. |
 
@@ -790,9 +814,9 @@ The container is a trust boundary. sourced-review runs the checks that the revie
 }
 ```
 
-`SUCCEEDED` means that the review finished and its report is in S3, whatever the verdict. Every other outcome is `FAILED`, including a finished review whose upload failed. `error` names the step (`clone`, `checkout`, `configure`, `review` or `publish`), and the job log has the details.
+`SUCCEEDED` means that the review finished and its report is in S3, whatever the verdict. Every other outcome is `FAILED`, including a finished review whose upload failed. `error` names the step (`setup`, `clone`, `checkout`, `configure`, `review` or `publish`), and the job log has the details.
 
-Only one review of a repository and `git_ref` runs at a time. A combined agent job on the same ref can run next to it. Review jobs count toward the per-owner job limit.
+Only one review of a repository and `git_ref`, or of one pull request, runs at a time. A combined agent job on the same ref can run next to it. Review jobs count toward the per-owner job limit.
 
 ## Complete Examples
 

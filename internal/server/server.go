@@ -206,7 +206,7 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		"remote_addr": r.RemoteAddr,
 		"kind":        req.JobConfig.Kind,
 		"owner":       req.JobConfig.Owner,
-		"git_ref":     req.JobConfig.GitRef,
+		"git_ref":     req.JobConfig.SourceRef(),
 		"image_name":  req.JobConfig.ImageName,
 	}).Debug("Submit job request details")
 
@@ -1366,7 +1366,7 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 	if err := validateAgentRepoURL(config.RepoURL); err != nil {
 		return err
 	}
-	if config.GitRef == "" {
+	if config.SourceRef() == "" {
 		return fmt.Errorf("git_ref is required")
 	}
 	if config.Agent == nil {
@@ -1458,6 +1458,11 @@ func validateReviewJobConfig(config *types.JobConfig) error {
 	if strings.TrimSpace(agent.Image) == "" {
 		return fmt.Errorf("agent.image is required")
 	}
+	if review.PR != 0 {
+		if err := validateReviewPR(config); err != nil {
+			return err
+		}
+	}
 	if review.Publish == nil || strings.TrimSpace(review.Publish.Bucket) == "" {
 		return fmt.Errorf("review.publish.bucket is required when agent.type is %s", agent.Type)
 	}
@@ -1493,6 +1498,21 @@ func validateReviewJobConfig(config *types.JobConfig) error {
 		}
 	}
 	return validateVaultSecrets("agent", agent.VaultSecrets, agent.VaultPolicies)
+}
+
+// validateReviewPR checks a review job that names a pull request.
+func validateReviewPR(config *types.JobConfig) error {
+	if config.Review.PR < 0 {
+		return fmt.Errorf("review.pr must be a pull request number")
+	}
+	if config.GitRef != "" || config.Review.Base != "" {
+		return fmt.Errorf("review.pr replaces git_ref and review.base; remove them")
+	}
+	// sourced-review reads and fetches pull requests over https from GitHub only.
+	if repo, err := url.Parse(config.RepoURL); err != nil || repo.Scheme != "https" || !strings.EqualFold(repo.Host, "github.com") {
+		return fmt.Errorf("review.pr requires an https://github.com repository; for another git host use git_ref and review.base")
+	}
+	return nil
 }
 
 // validateAgentRepoURL accepts only what the agent runner can clone: an http(s)
@@ -1998,7 +2018,7 @@ func (s *Server) sendWebhook(job *types.Job, event types.WebhookEvent) {
 		Timestamp: time.Now(),
 		Owner:     job.Config.Owner,
 		RepoURL:   job.Config.RepoURL,
-		GitRef:    job.Config.GitRef,
+		GitRef:    job.Config.SourceRef(),
 		ImageName: job.Config.ImageName,
 		ImageTags: job.Config.ImageTags,
 		Phase:     job.CurrentPhase,

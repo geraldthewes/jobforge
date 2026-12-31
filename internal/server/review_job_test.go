@@ -14,6 +14,7 @@ import (
 	"time"
 
 	nomadapi "github.com/hashicorp/nomad/api"
+	"github.com/sirupsen/logrus"
 
 	"nomad-mcp-builder/pkg/config"
 	"nomad-mcp-builder/pkg/types"
@@ -67,7 +68,19 @@ func TestSubmitReviewJobValidation(t *testing.T) {
 		{"no operator note or output", func(*types.JobConfig) {}, ""},
 		{"operator note", func(c *types.JobConfig) { c.Agent.Task = "Look at the retry logic" }, ""},
 		{"base", func(c *types.JobConfig) { c.Review.Base = "develop" }, ""},
+		{"pull request", func(c *types.JobConfig) { c.GitRef, c.Review.PR = "", 123 }, ""},
 
+		{"pull request and git_ref", func(c *types.JobConfig) { c.Review.PR = 123 }, "review.pr replaces git_ref"},
+		{"pull request and base", func(c *types.JobConfig) {
+			c.GitRef, c.Review.PR, c.Review.Base = "", 123, "main"
+		}, "review.pr replaces git_ref and review.base"},
+		{"negative pull request", func(c *types.JobConfig) { c.GitRef, c.Review.PR = "", -1 }, "review.pr must be"},
+		{"pull request on another host", func(c *types.JobConfig) {
+			c.GitRef, c.Review.PR, c.RepoURL = "", 123, "https://forgejo.example/example/service.git"
+		}, "use git_ref and review.base"},
+		{"pull request on a lookalike host", func(c *types.JobConfig) {
+			c.GitRef, c.Review.PR, c.RepoURL = "", 123, "https://github.com.example/example/service.git"
+		}, "use git_ref and review.base"},
 		{"image", func(c *types.JobConfig) { c.Agent.Image = "" }, "agent.image is required"},
 		{"git_ref", func(c *types.JobConfig) { c.GitRef = "" }, "git_ref is required"},
 		{"review", func(c *types.JobConfig) { c.Review = nil }, "review.publish.bucket is required"},
@@ -409,5 +422,69 @@ func TestExampleReviewJob(t *testing.T) {
 	env := cluster.specs[0].TaskGroups[0].Tasks[0].Env
 	if env["REVIEW_BASE"] != "main" || env["PUBLISH_S3"] != "s3://my-reviews/jobforge" || env["AGENT_TIMEOUT"] != "7200" {
 		t.Errorf("example job environment = %v", env)
+	}
+}
+
+// A job without a git_ref names the pull request wherever a git ref is shown.
+func TestReviewPullRequest(t *testing.T) {
+	const want = "pull/123/head"
+	received := make(chan types.WebhookPayload, 10)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload types.WebhookPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("webhook body: %v", err)
+		}
+		received <- payload
+	}))
+	defer receiver.Close()
+	s, cluster := newReviewServer(t)
+	s.config.Build.MaxConcurrentBuildsPerOwner = 0
+	var log bytes.Buffer
+	s.logger.SetOutput(&log)
+	s.logger.SetLevel(logrus.DebugLevel)
+
+	cfg := validReviewJob()
+	cfg.GitRef, cfg.Review.PR = "", 123
+	cfg.WebhookURL = receiver.URL
+	id := submitOK(t, s, cfg)
+	env := cluster.specs[0].TaskGroups[0].Tasks[0].Env
+	if env["REVIEW_PR_URL"] != "https://github.com/example/service/pull/123" || env["GIT_REF"] != want {
+		t.Errorf("job environment = %v, want the pull request's URL and ref", env)
+	}
+	if !strings.Contains(log.String(), want) {
+		t.Errorf("the submit log does not name the pull request:\n%s", log.String())
+	}
+	active, err := s.storage.GetActiveJobsForOwner("factory")
+	if err != nil || len(active) != 1 || active[0].GitRef != want {
+		t.Errorf("active jobs = %+v, error %v, want git ref %s", active, err, want)
+	}
+
+	other := validReviewJob()
+	other.GitRef, other.Review.PR = "", 124
+	submitOK(t, s, other)
+	locks, err := s.storage.ListLocks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refs []string
+	for _, lock := range locks {
+		refs = append(refs, lock.GitRef)
+	}
+	slices.Sort(refs)
+	if !slices.Equal(refs, []string{want, "pull/124/head"}) {
+		t.Errorf("locks are for %q, want one for each pull request", refs)
+	}
+
+	cluster.agentLog = `JOBFORGE_RESULT {"run_id":"r1","verdict":"Ready","findings_count":0,"s3_uri":"s3://my-reviews/jobforge/r1/"}` + "\n"
+	if _, body := jobStatus(t, s, id); !strings.Contains(body, `"pr":123`) {
+		t.Errorf("status does not name the pull request:\n%s", body)
+	}
+	select {
+	case payload := <-received:
+		if payload.GitRef != want {
+			t.Errorf("webhook git_ref = %q, want %q", payload.GitRef, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("webhook was not sent")
 	}
 }
