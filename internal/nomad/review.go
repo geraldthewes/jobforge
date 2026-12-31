@@ -1,8 +1,10 @@
 package nomad
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -22,10 +24,22 @@ var reviewRunnerScript string
 // Consul config prefix.
 const reviewConfigName = "sourced_review"
 
-// generateReviewLockKey locks reviews of one repository ref. It differs from
-// GenerateAgentLockKey because a review never pushes.
-func generateReviewLockKey(repoURL, gitRef string) string {
-	return fmt.Sprintf("review-%s-%s", sanitizeLockPart(repoLockIdentity(repoURL)), sanitizeLockPart(gitRef))
+// generateReviewLockKey locks reviews of one branch, tag, commit or pull request.
+// It differs from GenerateAgentLockKey because a review never pushes. The hash
+// separates refs and repositories that look the same after sanitizing.
+func generateReviewLockKey(config *types.JobConfig) string {
+	repo := strings.ToLower(repoLockIdentity(config.RepoURL))
+	ref := strings.TrimPrefix(config.GitRef, "refs/heads/")
+	if config.IsPullRequestReview() {
+		ref = "refs/" + config.SourceRef() // a branch can be called pull/1/head
+	}
+	hash := sha256.Sum256([]byte(repo + "\n" + ref))
+	return fmt.Sprintf("review-%s-%s-%x", sanitizeLockPart(repo), sanitizeLockPart(ref), hash[:6])
+}
+
+// reviewPublishURI is the S3 location below which a job's report goes.
+func reviewPublishURI(publish *types.ReviewPublish) string {
+	return "s3://" + publish.Bucket + "/" + strings.Trim(publish.Prefix, "/")
 }
 
 // loadReviewConfig reads the cluster's sourced-review config from Consul.
@@ -39,7 +53,13 @@ func (nc *Client) loadReviewConfig() (string, error) {
 		return "", fmt.Errorf("the sourced-review config in Consul key %s is empty", key)
 	}
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(document), &object); err != nil || object == nil {
+	err = json.Unmarshal([]byte(document), &object)
+	var syntax *json.SyntaxError
+	if errors.As(err, &syntax) {
+		// Only the position: the error's text repeats a part of the document.
+		return "", fmt.Errorf("the sourced-review config in Consul key %s is invalid JSON at byte %d", key, syntax.Offset)
+	}
+	if err != nil || object == nil {
 		return "", fmt.Errorf("the sourced-review config in Consul key %s is not a JSON object", key)
 	}
 	return document, nil
@@ -79,7 +99,7 @@ func reviewJobEnv(job *types.Job) (map[string]string, error) {
 		"REVIEW_PR_URL": prURL,
 		"REVIEW_BASE":   review.Base,
 		"NOTE_B64":      base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(job.Config.Agent.Task))),
-		"PUBLISH_S3":    "s3://" + review.Publish.Bucket + "/" + strings.Trim(review.Publish.Prefix, "/"),
+		"PUBLISH_S3":    reviewPublishURI(review.Publish),
 		"AGENT_TIMEOUT": gnuTimeInterval(agentTimeout(job)),
 	}, nil
 }

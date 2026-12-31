@@ -139,7 +139,7 @@ else
     base="$(git -C "$REPO" symbolic-ref --short refs/remotes/origin/HEAD)" || fail "the repository has no default branch; set review.base"
   fi
   # sourced-review takes a branch that is checked out, or HEAD.
-  if [[ "$head" == origin/* ]]; then
+  if [[ "$head" == origin/* && "$head" != origin/HEAD ]]; then
     branch="${head#origin/}"
     run git -C "$REPO" checkout --quiet --no-track -B "$branch" "$head"
   else

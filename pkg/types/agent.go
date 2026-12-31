@@ -153,10 +153,15 @@ func (c *JobConfig) IsSourcedReview() bool {
 	return c.IsAgent() && c.Agent != nil && c.Agent.Type == AgentTypeSourcedReview
 }
 
+// IsPullRequestReview reports whether the job reviews a GitHub pull request.
+func (c *JobConfig) IsPullRequestReview() bool {
+	return c.IsSourcedReview() && c.Review != nil && c.Review.PR != 0
+}
+
 // SourceRef names what the job works on: its git_ref, or the ref that GitHub
 // keeps for the pull request of a review job.
 func (c *JobConfig) SourceRef() string {
-	if c.IsSourcedReview() && c.Review != nil && c.Review.PR != 0 {
+	if c.IsPullRequestReview() {
 		return fmt.Sprintf("pull/%d/head", c.Review.PR)
 	}
 	return c.GitRef

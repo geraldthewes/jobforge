@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"maps"
@@ -264,10 +265,10 @@ func TestReviewJobReadsConfigOnEverySubmit(t *testing.T) {
 
 func TestReviewJobRecordOmitsConfig(t *testing.T) {
 	s, cluster := newReviewServer(t)
-	cluster.kv[reviewConfigKey] = []byte(`{"langfuse":{"secret_key":"s3cret"}}`)
+	cluster.kv[reviewConfigKey] = []byte(`{"default_connection":"only-in-config"}`)
 	submitOK(t, s, validReviewJob())
 	for key, value := range cluster.kv {
-		if key != reviewConfigKey && strings.Contains(string(value), "s3cret") {
+		if key != reviewConfigKey && strings.Contains(string(value), "only-in-config") {
 			t.Errorf("Consul key %s holds the review config: %s", key, value)
 		}
 	}
@@ -292,6 +293,43 @@ func TestReviewLock(t *testing.T) {
 	}
 	if locks != 3 {
 		t.Errorf("%d locks for two reviewed refs and a combined job, want 3: %v", locks, slices.Collect(maps.Keys(cluster.kv)))
+	}
+}
+
+func TestReviewLockIdentity(t *testing.T) {
+	job := func(repo, ref string, pr int) *types.JobConfig {
+		cfg := validReviewJob()
+		cfg.RepoURL, cfg.GitRef, cfg.Review.PR = "https://github.com/"+repo, ref, pr
+		return cfg
+	}
+	for name, tt := range map[string]struct {
+		one, two *types.JobConfig
+		locks    int
+	}{
+		"repository and ref boundary": {job("acme/api", "gateway-main", 0), job("acme/api-gateway", "main", 0), 2},
+		"slash and dash":              {job("acme/api", "feature/x", 0), job("acme/api", "feature-x", 0), 2},
+		"ref case":                    {job("acme/api", "Fix", 0), job("acme/api", "fix", 0), 2},
+		"pull request and branch":     {job("acme/api", "", 12), job("acme/api", "pull-12-head", 0), 2},
+		"branch named like the pull":  {job("acme/api", "", 12), job("acme/api", "pull/12/head", 0), 2},
+		"full branch ref":             {job("acme/api", "refs/heads/x", 0), job("acme/api", "x", 0), 1},
+		"repository case and suffix":  {job("Acme/API.git", "x", 0), job("acme/api", "x", 0), 1},
+		"same pull request":           {job("acme/api", "", 12), job("acme/api", "", 12), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, cluster := newReviewServer(t)
+			s.config.Build.MaxConcurrentBuildsPerOwner = 0
+			submitOK(t, s, tt.one)
+			submitOK(t, s, tt.two) // the fake Consul lets a second session take the lock
+			var keys []string
+			for key := range cluster.kv {
+				if strings.HasPrefix(key, "test/locks/") {
+					keys = append(keys, key)
+				}
+			}
+			if len(keys) != tt.locks {
+				t.Errorf("lock keys = %q, want %d", keys, tt.locks)
+			}
+		})
 	}
 }
 
@@ -367,7 +405,6 @@ func TestReviewJobFails(t *testing.T) {
 		name, allocStatus, log, want string
 	}{
 		{"no S3 URI", "complete", `JOBFORGE_RESULT {"run_id":"r1","verdict":"Ready","findings_count":0,"s3_uri":"","status":"succeeded"}`, "S3 URI"},
-		{"no result", "complete", "=== STEP review ===", "S3 URI"},
 		{"failed step", "failed", `JOBFORGE_RESULT {"run_id":"","verdict":"","findings_count":0,"s3_uri":"","status":"failed","error":"clone failed (exit 128)"}`, "clone failed (exit 128)"},
 		{"stopped", "complete", `JOBFORGE_RESULT {"run_id":"","verdict":"","findings_count":0,"s3_uri":"","status":"failed","error":"review stopped: killed"}`, "review stopped: killed"},
 		{"failed without a result", "failed", "=== STEP clone ===", "Agent phase failed"},
@@ -388,6 +425,93 @@ func TestReviewJobFails(t *testing.T) {
 				t.Errorf("stored job = %+v, want its log, the failed phase and a released lock", stored)
 			}
 		})
+	}
+}
+
+const publishedReview = `JOBFORGE_RESULT {"run_id":"r1","verdict":"Ready","findings_count":0,"s3_uri":"s3://my-reviews/jobforge/r1/","status":"succeeded","error":""}` + "\n"
+
+// The runner exits 0 only after it printed a result, so a missing one means that
+// the log could not be read.
+func TestReviewResultIsReadAgain(t *testing.T) {
+	for name, breakLog := range map[string]func(*fakeCluster){
+		"log read fails":       func(c *fakeCluster) { c.logsDown = true },
+		"no result":            func(c *fakeCluster) { c.agentLog = "=== STEP review ===\n" },
+		"incomplete result":    func(c *fakeCluster) { c.agentLog = publishedReview[:60] + "\n" },
+		"log is not yet there": func(c *fakeCluster) { c.agentLog = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, cluster := newReviewServer(t)
+			id := submitOK(t, s, validReviewJob())
+			breakLog(cluster)
+			if resp, _ := jobStatus(t, s, id); resp.Status.IsTerminal() || resp.Error != "" {
+				t.Errorf("status = %s %q, want an unfinished job", resp.Status, resp.Error)
+			}
+			if stored, err := s.storage.GetJob(id); err != nil || cluster.kv["test/locks/"+stored.LockKey] == nil {
+				t.Errorf("stored job = %+v, error %v, want its lock held", stored, err)
+			}
+			cluster.logsDown, cluster.agentLog = false, publishedReview
+			resp, body := jobStatus(t, s, id)
+			if resp.Status != types.StatusSucceeded || !strings.Contains(body, "s3://my-reviews/jobforge/r1/") {
+				t.Errorf("status = %s %q, want SUCCEEDED with the S3 URI", resp.Status, resp.Error)
+			}
+		})
+	}
+}
+
+func TestMonitorTimesOutReviewJob(t *testing.T) {
+	for _, tt := range []struct {
+		name, allocStatus, log string
+		status                 types.JobStatus
+		want                   string
+	}{
+		{"unreadable result", "complete", "=== STEP review ===\n", types.StatusFailed, "could not be read before agent.timeout; the report may exist under s3://my-reviews/jobforge/"},
+		{"result readable again", "complete", publishedReview, types.StatusSucceeded, ""},
+		{"still running", "running", "JOBFORGE_PHASE REVIEWING\n", types.StatusFailed, "exceeded agent timeout"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel() // the monitor waits before its first check
+			s, cluster := newReviewServer(t)
+			cluster.allocStatus, cluster.agentLog = tt.allocStatus, tt.log
+			id := submitOK(t, s, validReviewJob())
+			job, err := s.storage.GetJob(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			started := time.Now().Add(-2 * time.Hour)
+			job.StartedAt = &started
+			if err := s.storage.UpdateJob(job); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*monitorInterval)
+			defer cancel()
+			stopped := make(chan struct{})
+			go func() { s.backgroundJobMonitor(ctx); close(stopped) }()
+			for job.Status = ""; !job.Status.IsTerminal() && ctx.Err() == nil; time.Sleep(50 * time.Millisecond) {
+				if job, err = s.storage.GetJob(id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cancel()
+			<-stopped
+			if job.Status != tt.status || !strings.Contains(job.Error, tt.want) || tt.want == "" && job.Error != "" {
+				t.Errorf("job = %s %q, want %s %q", job.Status, job.Error, tt.status, tt.want)
+			}
+			if locks, err := s.storage.ListLocks(); err != nil || len(locks) != 0 {
+				t.Errorf("locks = %+v, error %v, want none", locks, err)
+			}
+		})
+	}
+}
+
+func TestReviewConfigSyntaxError(t *testing.T) {
+	s, cluster := newReviewServer(t)
+	cluster.kv[reviewConfigKey] = []byte(`{"a": 1, "hidden": Zebra}`)
+	body := submit(t, s, validReviewJob()).Body.String()
+	if !strings.Contains(body, "invalid JSON at byte 20") {
+		t.Errorf("submit = %s, want the position of the syntax error", body)
+	}
+	if strings.Contains(body, "hidden") || strings.Contains(body, "Z") {
+		t.Errorf("the error repeats the config: %s", body)
 	}
 }
 

@@ -262,6 +262,8 @@ func TestReviewRunnerRefs(t *testing.T) {
 		{"branch", "feature/one", "", "on feature", "feature/one", "origin/main"},
 		{"full_branch_ref", "refs/heads/feature/one", "refs/heads/develop", "on feature", "feature/one", "origin/develop"},
 		{"default_branch", "main", "develop", "on main", "main", "origin/develop"},
+		{"head", "HEAD", "develop", "on main", "HEAD", "origin/develop"},
+		{"head_base", "feature/one", "HEAD", "on feature", "feature/one", "origin/HEAD"},
 		{"tag", "v1", "develop", "tagged", "HEAD", "origin/develop"},
 		{"tag_base", "feature/one", "v1", "on feature", "feature/one", "v1"},
 		{"commit", "$v1", "", "tagged", "HEAD", "origin/main"},

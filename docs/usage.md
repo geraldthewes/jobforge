@@ -229,6 +229,7 @@ The check is automatically skipped when:
 - The local repository URL doesn't match the config's `repo_url`
 - No upstream branch is configured
 - The `repo_url` is empty in your config
+- The job reviews a pull request (`review.pr`)
 
 ## Tips for Coding Agents
 
