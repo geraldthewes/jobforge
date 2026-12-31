@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	nomadapi "github.com/hashicorp/nomad/api"
 	"github.com/sirupsen/logrus"
 
 	"nomad-mcp-builder/internal/config"
@@ -25,6 +26,7 @@ type fakeCluster struct {
 	kv          map[string][]byte
 	jobWrites   int
 	registered  []string
+	specs       []*nomadapi.Job // the registered jobs, in the order of registered
 	allocStatus string
 	agentLog    string
 }
@@ -70,6 +72,9 @@ func (f *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Job struct{ ID string } }
 		_ = json.Unmarshal(body, &req)
 		f.registered = append(f.registered, req.Job.ID)
+		var spec struct{ Job *nomadapi.Job }
+		_ = json.Unmarshal(body, &spec)
+		f.specs = append(f.specs, spec.Job)
 		reply(map[string]string{"EvalID": "eval"})
 	case strings.HasPrefix(path, "/v1/client/fs/logs/"):
 		if r.URL.Query().Get("type") == "stdout" {
@@ -122,6 +127,7 @@ func newFakeServer(t *testing.T, agentStatus string) (*Server, *fakeCluster) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{Nomad: config.NomadConfig{Address: ts.URL, Region: "global", Namespace: "default"}}
+	cfg.Consul.KeyPrefix = "test"
 	cfg.Build.MaxConcurrentBuildsPerOwner = 1
 	cfg.Logging.Level = "panic"
 	nc, err := nomad.NewClient(cfg, store)

@@ -58,8 +58,17 @@ func sanitizeLockPart(value string) string {
 func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error) {
 	types.ApplyAgentDefaults(jobConfig)
 
+	lockKey, lockName := GenerateAgentLockKey(jobConfig.RepoURL, jobConfig.GitRef), "agent"
+	reviewConfig := ""
+	if jobConfig.IsSourcedReview() {
+		lockKey, lockName = generateReviewLockKey(jobConfig.RepoURL, jobConfig.GitRef), "review"
+		var err error
+		if reviewConfig, err = nc.loadReviewConfig(); err != nil {
+			return nil, err
+		}
+	}
+
 	jobID := uuid.New().String()
-	lockKey := GenerateAgentLockKey(jobConfig.RepoURL, jobConfig.GitRef)
 	lockTTL := defaultAgentTimeout + 15*time.Minute
 	if jobConfig.Agent != nil && jobConfig.Agent.Timeout.Std() > lockTTL {
 		lockTTL = jobConfig.Agent.Timeout.Std() + 15*time.Minute
@@ -69,7 +78,7 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 		JobID:       jobID,
 		Owner:       jobConfig.Owner,
 		RegistryURL: repoIdentity,
-		ImageName:   "agent",
+		ImageName:   lockName,
 		GitRef:      jobConfig.GitRef,
 	}
 
@@ -105,6 +114,11 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 	}
 
 	nc.logJobSpec(jobSpec, "agent")
+	if jobConfig.IsSourcedReview() {
+		// Added after logging: the config can hold tracing keys.
+		task := jobSpec.TaskGroups[0].Tasks[0]
+		task.Templates = append(task.Templates, reviewConfigTemplate(reviewConfig))
+	}
 	registerOpts := &nomadapi.RegisterOptions{}
 	writeOpts := &nomadapi.WriteOptions{
 		Region:    nc.config.Nomad.Region,
@@ -130,12 +144,13 @@ func (nc *Client) createAgentJob(jobConfig *types.JobConfig) (*types.Job, error)
 
 // createAgentJobSpec builds one unprivileged batch job that runs the agent pipeline.
 func (nc *Client) createAgentJobSpec(job *types.Job) (*nomadapi.Job, error) {
-	if job.Config.Agent == nil || job.Config.Review == nil || job.Config.Output == nil {
-		return nil, fmt.Errorf("agent jobs require agent, review, and output configuration")
+	var env map[string]string
+	var err error
+	if job.Config.IsSourcedReview() {
+		env, err = reviewJobEnv(job)
+	} else {
+		env, err = agentPipelineEnv(job)
 	}
-	types.ApplyAgentDefaults(&job.Config)
-
-	repo, err := githost.ParseRepoURL(job.Config.RepoURL)
 	if err != nil {
 		return nil, err
 	}
@@ -159,58 +174,6 @@ func (nc *Client) createAgentJobSpec(job *types.Job) (*nomadapi.Job, error) {
 	disk := nc.agentResourceLimit(limits.Disk, "disk", 20480)
 
 	jobID := fmt.Sprintf("agent-%s", job.ID)
-	stepTimeout := defaultStepTimeout
-	if job.Config.Agent.StepTimeout.Std() > 0 {
-		stepTimeout = job.Config.Agent.StepTimeout.Std()
-	}
-	agentTimeout := defaultAgentTimeout
-	if job.Config.Agent.Timeout.Std() > 0 {
-		agentTimeout = job.Config.Agent.Timeout.Std()
-	}
-
-	taskB64 := ""
-	if job.Config.Agent.Task != "" {
-		taskB64 = base64.StdEncoding.EncodeToString([]byte(job.Config.Agent.Task))
-	}
-	followDockerfile := ""
-	if job.Config.Agent.FollowUpBuild != nil && job.Config.Agent.FollowUpBuild.Enabled {
-		followDockerfile = job.Config.Agent.FollowUpBuild.DockerfilePath
-	}
-
-	review := job.Config.Review
-	output := job.Config.Output
-	env := map[string]string{
-		"JOB_ID":              job.ID,
-		"REPO_URL":            job.Config.RepoURL,
-		"GIT_REF":             job.Config.GitRef,
-		"REPO_OWNER":          repo.EscapedOwner(),
-		"REPO_NAME":           repo.EscapedName(),
-		"OUTPUT_PROVIDER":     output.Provider,
-		"API_URL":             output.APIURL,
-		"BRANCH_PREFIX":       output.BranchPrefix,
-		"BASE_BRANCH":         agentBaseBranch(review, output),
-		"OPEN_PR":             boolString(output.OpenPR != nil && *output.OpenPR),
-		"TOKEN_ENV":           output.TokenEnv,
-		"TASK_B64":            taskB64,
-		"TASK_PATH":           job.Config.Agent.TaskPath,
-		"AGENT_COMMAND":       job.Config.Agent.CommandTemplate,
-		"AGENT_MODEL":         job.Config.Agent.Model,
-		"STEP_TIMEOUT":        gnuTimeInterval(stepTimeout),
-		"AGENT_TIMEOUT":       gnuTimeInterval(agentTimeout),
-		"SR_PROVIDER":         review.Connection.Provider,
-		"SR_MODEL":            review.Connection.Model,
-		"SR_CREDENTIAL_ENV":   review.Connection.CredentialEnv,
-		"SR_BASE_URL":         review.Connection.BaseURL,
-		"SR_CATALOG":          review.CatalogRoot,
-		"SR_CHECK":            review.Check,
-		"SR_MAX_ITERATIONS":   fmt.Sprintf("%d", review.MaxIterations),
-		"SR_ON_INSUFFICIENT":  review.OnInsufficientEvidence,
-		"FIX_DISPOSITIONS":    mustJSON(review.FixOn.Dispositions),
-		"FIX_SEVERITIES":      mustJSON(review.FixOn.Severities),
-		"FIX_BLOCKS_MERGE":    boolString(review.FixOn.BlocksMerge != nil && *review.FixOn.BlocksMerge),
-		"FOLLOWUP_DOCKERFILE": followDockerfile,
-		"XDG_DATA_HOME":       "/alloc/sr",
-	}
 	dockerConfig := map[string]any{
 		"image":      job.Config.Agent.Image,
 		"command":    "/bin/bash",
@@ -285,11 +248,77 @@ func (nc *Client) createAgentJobSpec(job *types.Job) (*nomadapi.Job, error) {
 	}, nil
 }
 
+// agentPipelineEnv is the environment of agent-runner.sh.
+func agentPipelineEnv(job *types.Job) (map[string]string, error) {
+	if job.Config.Agent == nil || job.Config.Review == nil || job.Config.Output == nil {
+		return nil, fmt.Errorf("agent jobs require agent, review, and output configuration")
+	}
+	types.ApplyAgentDefaults(&job.Config)
+
+	repo, err := githost.ParseRepoURL(job.Config.RepoURL)
+	if err != nil {
+		return nil, err
+	}
+
+	stepTimeout := defaultStepTimeout
+	if job.Config.Agent.StepTimeout.Std() > 0 {
+		stepTimeout = job.Config.Agent.StepTimeout.Std()
+	}
+
+	taskB64 := ""
+	if job.Config.Agent.Task != "" {
+		taskB64 = base64.StdEncoding.EncodeToString([]byte(job.Config.Agent.Task))
+	}
+	followDockerfile := ""
+	if job.Config.Agent.FollowUpBuild != nil && job.Config.Agent.FollowUpBuild.Enabled {
+		followDockerfile = job.Config.Agent.FollowUpBuild.DockerfilePath
+	}
+
+	review := job.Config.Review
+	output := job.Config.Output
+	return map[string]string{
+		"JOB_ID":              job.ID,
+		"REPO_URL":            job.Config.RepoURL,
+		"GIT_REF":             job.Config.GitRef,
+		"REPO_OWNER":          repo.EscapedOwner(),
+		"REPO_NAME":           repo.EscapedName(),
+		"OUTPUT_PROVIDER":     output.Provider,
+		"API_URL":             output.APIURL,
+		"BRANCH_PREFIX":       output.BranchPrefix,
+		"BASE_BRANCH":         agentBaseBranch(review, output),
+		"OPEN_PR":             boolString(output.OpenPR != nil && *output.OpenPR),
+		"TOKEN_ENV":           output.TokenEnv,
+		"TASK_B64":            taskB64,
+		"TASK_PATH":           job.Config.Agent.TaskPath,
+		"AGENT_COMMAND":       job.Config.Agent.CommandTemplate,
+		"AGENT_MODEL":         job.Config.Agent.Model,
+		"STEP_TIMEOUT":        gnuTimeInterval(stepTimeout),
+		"AGENT_TIMEOUT":       gnuTimeInterval(agentTimeout(job)),
+		"SR_PROVIDER":         review.Connection.Provider,
+		"SR_MODEL":            review.Connection.Model,
+		"SR_CREDENTIAL_ENV":   review.Connection.CredentialEnv,
+		"SR_BASE_URL":         review.Connection.BaseURL,
+		"SR_CATALOG":          review.CatalogRoot,
+		"SR_CHECK":            review.Check,
+		"SR_MAX_ITERATIONS":   fmt.Sprintf("%d", review.MaxIterations),
+		"SR_ON_INSUFFICIENT":  review.OnInsufficientEvidence,
+		"FIX_DISPOSITIONS":    mustJSON(review.FixOn.Dispositions),
+		"FIX_SEVERITIES":      mustJSON(review.FixOn.Severities),
+		"FIX_BLOCKS_MERGE":    boolString(review.FixOn.BlocksMerge != nil && *review.FixOn.BlocksMerge),
+		"FOLLOWUP_DOCKERFILE": followDockerfile,
+		"XDG_DATA_HOME":       "/alloc/sr",
+	}, nil
+}
+
 func agentTemplates(job *types.Job) []*nomadapi.Template {
+	script := agentRunnerScript
+	if job.Config.IsSourcedReview() {
+		script = reviewRunnerScript
+	}
 	templates := []*nomadapi.Template{
 		{
 			DestPath:     stringPtr("local/agent-runner.sh"),
-			EmbeddedTmpl: stringPtr(agentRunnerScript),
+			EmbeddedTmpl: stringPtr(script),
 			ChangeMode:   stringPtr("noop"),
 			Perms:        stringPtr("0755"),
 			LeftDelim:    stringPtr("[%"),
@@ -367,6 +396,14 @@ func (nc *Client) updateAgentJobStatus(job *types.Job) (*types.Job, error) {
 		now := time.Now()
 		job.Status = types.StatusSucceeded
 		job.CurrentPhase = "agent"
+		if job.Config.IsSourcedReview() && (job.AgentResult == nil || job.AgentResult.S3URI == "") {
+			job.Status = types.StatusFailed
+			job.FailedPhase = "agent"
+			job.Error = "Agent phase failed: the review ended without an S3 URI, so no report was published"
+			if job.AgentResult != nil && job.AgentResult.Error != "" {
+				job.Error = "Agent phase failed: " + job.AgentResult.Error
+			}
+		}
 		if job.FinishedAt == nil {
 			job.FinishedAt = &now
 		}
@@ -385,6 +422,9 @@ func (nc *Client) updateAgentJobStatus(job *types.Job) (*types.Job, error) {
 		job.CurrentPhase = "agent"
 		job.FailedPhase = "agent"
 		errorMsg, err := nc.getJobErrorDetails(job.AgentJobID)
+		if job.AgentResult != nil && job.AgentResult.Error != "" {
+			errorMsg, err = job.AgentResult.Error, nil // the runner knows the step
+		}
 		if err != nil || errorMsg == "" {
 			job.Error = "Agent phase failed"
 		} else {

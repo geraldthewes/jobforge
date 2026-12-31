@@ -399,7 +399,9 @@ type WebhookPayload struct {
 	PRURL         string `json:"pr_url,omitempty"`
 	Verdict       string `json:"verdict,omitempty"`
 	Iterations    int    `json:"iterations,omitempty"`
-	FindingsCount int    `json:"findings_count,omitempty"`
+	FindingsCount *int   `json:"findings_count,omitempty"` // nil when the job has no agent result
+	RunID         string `json:"run_id,omitempty"`
+	S3URI         string `json:"s3_uri,omitempty"`
 }
 
 // WebhookEvent represents different types of webhook events
