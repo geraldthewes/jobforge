@@ -1,0 +1,36 @@
+# Sample review job: reviews a branch and publishes the report to S3. It does not
+# commit, push or open a pull request. Submit with:
+#   jobforge submit-job examples/review-job.yaml
+#
+# The cluster's sourced-review config must be in Consul; see "Review jobs" in
+# docs/JobSpec.md.
+kind: agent
+owner: factory
+repo_url: https://github.com/example/service.git
+git_ref: my-branch            # branch, tag or commit
+
+agent:
+  type: sourced-review
+  image: registry.cluster:5000/sourced-review:latest
+  task: "Look closely at the retry logic"   # optional operator note
+  timeout: 120m               # the only deadline; a review can take long
+  vault_policies:
+    - nomad-build-service
+  vault_secrets:
+    # Omit for a public repository.
+    - path: secret/data/git/github
+      fields:
+        token: GH_TOKEN
+    # AWS_ENDPOINT_URL_S3 is for an S3-compatible server.
+    - path: secret/data/build/review-s3
+      fields:
+        access_key: AWS_ACCESS_KEY_ID
+        secret_key: AWS_SECRET_ACCESS_KEY
+        region: AWS_REGION
+        endpoint: AWS_ENDPOINT_URL_S3
+
+review:
+  base: main                  # default: the repository's default branch
+  publish:
+    bucket: my-reviews
+    prefix: jobforge          # the report goes to s3://my-reviews/jobforge/<run id>/

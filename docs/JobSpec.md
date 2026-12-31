@@ -10,9 +10,9 @@ Job configurations can be provided in either **JSON** or **YAML** format. The CL
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `kind` | string | `build` | `build` runs the build/test/publish pipeline. `agent` runs the coding-agent pipeline. |
+| `kind` | string | `build` | `build` runs the build/test/publish pipeline. `agent` runs the coding-agent pipeline, or only a review when `agent.type` is `sourced-review`. |
 
-Build jobs use the required fields below. Agent jobs require `owner`, `repo_url`, `git_ref`, `agent`, `review`, and `output` instead of `dockerfile_path`, `image_name`, and `registry_url`.
+Build jobs use the required fields below. Agent jobs require `owner`, `repo_url`, `git_ref`, `agent`, `review`, and `output` instead of `dockerfile_path`, `image_name`, and `registry_url`. [Review jobs](#review-jobs) are agent jobs without `output`.
 
 ## Required Fields
 
@@ -629,8 +629,11 @@ Webhooks are sent for these events (configurable via `webhook_on_success`/`webho
 
 An agent job is one Nomad batch allocation. The container is unprivileged (`privileged: false`) and does not mount a Docker socket. Tests the agent runs must not need Docker.
 
+This section describes the combined pipeline, which runs when `agent.type` is not set. For `agent.type: sourced-review` see [Review jobs](#review-jobs).
+
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
+| `agent.type` | string | - | Omit for the combined pipeline. `sourced-review` runs only a review. |
 | `agent.task` | string | - | Task text. Set this or `agent.task_path`, not both. |
 | `agent.task_path` | string | - | Path inside the repo whose contents are the task. |
 | `agent.image` | string | - | Agent image. Build and push it with `make agent-push`; see `deploy/agent/Dockerfile`. |
@@ -687,7 +690,7 @@ Opencode is invoked as `opencode run --standalone --auto`, with `--model` when `
 
 A review on the local models can take longer than the default 20 minute `agent.step_timeout`, even for a small change. The sample below allows 40 minutes per step.
 
-Statuses added for this pipeline are `AGENT_RUNNING` and `REVIEWING`. The stored result has `branch`, `pr_url`, `verdict`, `iterations`, `findings_count`, and `status`. Webhook events are `agent.completed` and `agent.failed`.
+Statuses added for this pipeline are `AGENT_RUNNING` and `REVIEWING`. The stored result has `branch`, `pr_url`, `verdict`, `iterations`, `findings_count` (also when it is 0), and `status`. Webhook events are `agent.completed` and `agent.failed`.
 
 ```yaml
 kind: agent
@@ -713,6 +716,83 @@ output:
 ```
 
 For Gitea, set `output.provider: gitea` and `output.api_url` to the server root. Map the token into `GITEA_TOKEN` (the default `output.token_env`).
+
+## Review jobs
+
+An agent job with `agent.type: sourced-review` clones the repository, runs one [sourced-review](https://github.com/geraldthewes/sourced-review) of `git_ref` against a base, publishes the report to S3, and stops. It never commits, pushes, or opens a pull request. The container is unprivileged and has no Docker socket.
+
+```yaml
+kind: agent
+owner: factory
+repo_url: https://github.com/example/service.git
+git_ref: my-branch
+agent:
+  type: sourced-review
+  image: registry.cluster:5000/sourced-review:latest
+  task: "Look closely at the retry logic"
+  timeout: 120m
+  vault_policies: ["nomad-build-service"]
+  vault_secrets:
+    - path: secret/data/git/github
+      fields:
+        token: GH_TOKEN
+    - path: secret/data/build/review-s3
+      fields:
+        access_key: AWS_ACCESS_KEY_ID
+        secret_key: AWS_SECRET_ACCESS_KEY
+        region: AWS_REGION
+review:
+  base: main
+  publish:
+    bucket: my-reviews
+    prefix: jobforge
+```
+
+The same job is in [examples/review-job.yaml](../examples/review-job.yaml).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `owner`, `repo_url`, `git_ref` | string | - | Required. `git_ref` is a branch, a tag, or a commit that is on a branch or tag. `repo_url` is an `http(s)` URL without credentials. |
+| `git_credentials_path` | string | - | Optional Vault path of the git credentials, as for other agent jobs. |
+| `agent.type` | string | - | `sourced-review`. |
+| `agent.image` | string | - | Required. An image with bash, git, jq and sourced-review. |
+| `agent.task` | string | - | Optional operator note: what the review should look for. |
+| `agent.timeout` | duration | `60m` | The only deadline. There is no step timeout. |
+| `agent.vault_policies`, `agent.vault_secrets` | array | - | Secrets for the review, see below. |
+| `agent.resource_limits` | object | 2000 CPU / 4096 MB / 20480 MB | CPU MHz, memory MB, disk MB. |
+| `review.base` | string | the repository's default branch | Branch, tag or commit to compare with. |
+| `review.publish.bucket` | string | - | Required. S3 bucket name. |
+| `review.publish.prefix` | string | - | Required. The report goes to `s3://BUCKET/PREFIX/<run id>/`. |
+
+The fields that only the combined pipeline uses are rejected: `output`, `agent.task_path`, `agent.cli`, `agent.model`, `agent.command_template`, `agent.step_timeout`, `agent.follow_up_build`, and every other `review` field.
+
+**Review config in Consul.** The models come from the Consul key `<CONSUL_KEY_PREFIX>/config/sourced_review`, a JSON sourced-review config. The service reads it on every submit, so a change needs no restart, and gives it to the job as a file. A submit fails and names the key when the value is missing, empty, or not a JSON object. `catalog_root` in it is ignored: the runner uses the image's `SOURCED_REVIEW_CATALOG_ROOT`, or `/opt/sourced-review`. Name credentials by environment variable (`credential_env`) in this config; do not put secret values in it, because anyone who can read the Nomad job can read it.
+
+**Vault secrets.** Map these environment variables with `agent.vault_secrets`:
+
+| Variable | Needed for |
+|----------|------------|
+| `GH_TOKEN`, `GITHUB_TOKEN`, `GITEA_TOKEN`, or `git_credentials_path` | Cloning a private repository from GitHub, Gitea or Forgejo. The first one that is set is used. A token that can read the repository is enough. Public repositories need none. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` | Uploading the report. Add `AWS_SESSION_TOKEN` for temporary keys and `AWS_ENDPOINT_URL_S3` for an S3-compatible server. |
+| The `credential_env` names in the Consul config | Models that need an API key. |
+
+The container is a trust boundary. sourced-review runs the checks that the reviewed branch's own catalog defines, in the container that holds these secrets. Use credentials with the least access, and do not review branches from people you do not trust with them.
+
+**Result.** Status moves through `AGENT_RUNNING` and `REVIEWING` to `SUCCEEDED` or `FAILED`. The status response has the result, and webhooks carry the same `run_id`, `verdict`, `findings_count` and `s3_uri`:
+
+```json
+"result": {
+  "verdict": "Changes required",
+  "findings_count": 3,
+  "status": "succeeded",
+  "run_id": "...",
+  "s3_uri": "s3://my-reviews/jobforge/.../"
+}
+```
+
+`SUCCEEDED` means that the review finished and its report is in S3, whatever the verdict. Every other outcome is `FAILED`, including a finished review whose upload failed. `error` names the step (`clone`, `checkout`, `configure`, `review` or `publish`), and the job log has the details.
+
+Only one review of a repository and `git_ref` runs at a time. A combined agent job on the same ref can run next to it. Review jobs count toward the per-owner job limit.
 
 ## Complete Examples
 

@@ -14,6 +14,7 @@ The system enables users and coding agents to submit Docker image build jobs rem
 - **Semantic Versioning**: Automatic patch incrementing with branch-aware tagging
 - **Three-Phase Build Pipeline**: Build → Test → Publish workflow orchestration
 - **Agent Jobs**: One Nomad allocation runs opencode, sourced-review, and opens a GitHub or Gitea pull request
+- **Review Jobs**: One Nomad allocation reviews a branch with sourced-review and publishes the report to S3
 - **Rootless Buildah Integration**: Secure, daemonless container building
 - **Private Registry Workflow**: Intermediate image handling via private registries
 - **Consul/Vault Integration**: Configuration and secret management
@@ -66,6 +67,24 @@ A sample spec is in [examples/agent-job.yaml](examples/agent-job.yaml). The cont
 The agent container is a trust boundary: the git token, and any model credential the job adds, are in its environment. Give agent jobs a short-lived token scoped to push and open pull requests on that repository.
 
 Webhooks emit `agent.completed` and `agent.failed` in addition to the existing job events. Logs stored in Consul, for build jobs too, keep the head and the tail when they are too large for Consul's value size limit. `agent.timeout` (default 60m) is enforced by killing the Nomad job when the deadline passes. Agent jobs count toward the per-owner job limit.
+
+### Review jobs
+
+An agent job with `agent.type: sourced-review` only reviews: it clones `git_ref`, runs sourced-review against `review.base` (default: the repository's default branch), uploads the report to S3, and stops. It never commits, pushes, or opens a pull request.
+
+```bash
+jobforge submit-job examples/review-job.yaml --watch
+jobforge get-status <job-id>    # result: run_id, verdict, findings_count, s3_uri
+```
+
+It needs:
+
+- **An image** with sourced-review and its catalog, named in `agent.image`.
+- **The review config** in the Consul key `<CONSUL_KEY_PREFIX>/config/sourced_review`, as JSON. It is read on every submit. Without it the submit fails.
+- **Vault secrets** in `agent.vault_secrets`: the `AWS_*` keys for S3, a git token for a private repository, and any model key that the review config names.
+- **An S3 destination** in `review.publish.bucket` and `review.publish.prefix`.
+
+The job succeeds when the review finished and its report is in S3, whatever the verdict. If the clone, the review or the upload fails, the job fails, and its error names the step. See [Review jobs](docs/JobSpec.md#review-jobs) for the fields, a sample, and the secrets.
 
 ### Job base image
 
@@ -781,6 +800,7 @@ consul kv put jobforge-service/config/test_timeout "20m"
 consul kv put jobforge-service/config/default_resource_limits/cpu "1000"
 consul kv put jobforge-service/config/default_resource_limits/memory "2048"
 consul kv put jobforge-service/config/default_resource_limits/disk "10240"
+consul kv put jobforge-service/config/sourced_review @sourced-review.json   # models for review jobs
 ```
 
 ### Vault Secrets
@@ -1606,6 +1626,12 @@ go test -v ./test/integration -run TestConsulDiscoveryAndBuildWorkflow -timeout 
 
 ```bash
 AGENT_TEST_CONFIG=/path/to/agent-job.yaml go test -v ./test/integration -run TestAgentWorkflow -timeout 130m
+```
+
+`TestReviewWorkflow` does the same for a review job. It is skipped unless `REVIEW_TEST_CONFIG` names a job file, such as an edited copy of [examples/review-job.yaml](examples/review-job.yaml). It uploads a report to the S3 destination in that file.
+
+```bash
+REVIEW_TEST_CONFIG=/path/to/review-job.yaml go test -v ./test/integration -run TestReviewWorkflow -timeout 130m
 ```
 
 **Test Output:**
