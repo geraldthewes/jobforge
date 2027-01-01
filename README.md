@@ -14,6 +14,7 @@ The system enables users and coding agents to submit Docker image build jobs rem
 - **Semantic Versioning**: Automatic patch incrementing with branch-aware tagging
 - **Three-Phase Build Pipeline**: Build → Test → Publish workflow orchestration
 - **Agent Jobs**: One Nomad allocation runs opencode, sourced-review, and opens a GitHub or Gitea pull request
+- **Review Jobs**: One Nomad allocation reviews a branch or a GitHub pull request with sourced-review and publishes the report to S3
 - **Rootless Buildah Integration**: Secure, daemonless container building
 - **Private Registry Workflow**: Intermediate image handling via private registries
 - **Consul/Vault Integration**: Configuration and secret management
@@ -66,6 +67,49 @@ A sample spec is in [examples/agent-job.yaml](examples/agent-job.yaml). The cont
 The agent container is a trust boundary: the git token, and any model credential the job adds, are in its environment. Give agent jobs a short-lived token scoped to push and open pull requests on that repository.
 
 Webhooks emit `agent.completed` and `agent.failed` in addition to the existing job events. Logs stored in Consul, for build jobs too, keep the head and the tail when they are too large for Consul's value size limit. `agent.timeout` (default 60m) is enforced by killing the Nomad job when the deadline passes. Agent jobs count toward the per-owner job limit.
+
+### Review jobs
+
+An agent job with `agent.type: sourced-review` only reviews: it clones `git_ref`, runs sourced-review against `review.base` (default: the repository's default branch), uploads the report to S3, and stops. It never commits, pushes, or opens a pull request.
+
+```bash
+jobforge submit-job --watch examples/review-job.yaml
+jobforge get-status <job-id>    # result: run_id, verdict, findings_count, s3_uri
+```
+
+To review a GitHub pull request with its description, comments and CI results, set `review.pr: 123` instead of `git_ref` and `review.base`. The image then needs `gh`, and the job a GitHub token. Changes on Forgejo and Gitea are reviewed as a branch.
+
+It needs:
+
+- **An image** with sourced-review and its catalog, named in `agent.image`.
+- **The review config** in the Consul key `<CONSUL_KEY_PREFIX>/config/sourced_review`, as JSON. It is read on every submit. Without it the submit fails.
+- **Vault secrets** in `agent.vault_secrets`: the `AWS_*` keys for S3, a git token for a private repository, and any model key that the review config names.
+- **An S3 destination** in `review.publish.bucket` and `review.publish.prefix`.
+
+The job succeeds when the review finished and its report is in S3, whatever the verdict. If the clone, the review or the upload fails, the job fails, and its error names the step. See [Review jobs](docs/JobSpec.md#review-jobs) for the fields, a sample, and the secrets.
+
+The reviewed branch's own check commands run in the container that holds the git token and the S3 keys. Review only branches you trust, and use short-lived credentials with the least access: a read-only git token, and S3 keys that can write only below the publish prefix.
+
+### Job base image
+
+`jobforge-job-base` is the runtime to build agent job images from. [deploy/job-base/Dockerfile](deploy/job-base/Dockerfile) holds bash, git, curl, jq, GNU `timeout`, CA certificates, Python, the unprivileged user `agent` (uid 1000), and the directories `/work` and `/alloc`, which that user can write. It has no coding agent, sourced-review, git-host CLI, cluster config or credentials. The combined agent image above does not use it.
+
+```bash
+make job-base-build                                      # build and check
+REGISTRY_URL=registry.cluster:5000 make job-base-push    # build, check, scan with Trivy and push
+```
+
+To extend it, install as root and switch back to `agent`:
+
+```dockerfile
+FROM registry.cluster:5000/jobforge-job-base:latest
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+USER agent
+```
+
+Pin the base by digest (`@sha256:...`) for repeatable builds. `apt-get` in the derived image uses the same Debian snapshot as the base. Do not bake in cluster config or credentials; the job supplies them at run time. To pick up security fixes, raise the pins in the base Dockerfile, push it, and rebuild the images that start from it.
 
 ## API Endpoints
 
@@ -760,6 +804,7 @@ consul kv put jobforge-service/config/test_timeout "20m"
 consul kv put jobforge-service/config/default_resource_limits/cpu "1000"
 consul kv put jobforge-service/config/default_resource_limits/memory "2048"
 consul kv put jobforge-service/config/default_resource_limits/disk "10240"
+consul kv put jobforge-service/config/sourced_review @sourced-review.json   # models for review jobs
 ```
 
 ### Vault Secrets
@@ -1458,7 +1503,7 @@ This installs golangci-lint, gitleaks and govulncheck, and points git at `.githo
 - **pre-commit**: `gofmt` on staged Go files, golangci-lint (including gosec) on changes since `HEAD`, and gitleaks on staged changes. Lint looks at the working tree, so unstaged edits are checked too.
 - **pre-push**: unit tests with `-race` (same packages as CI) and govulncheck.
 
-Skip once with `--no-verify`. CI still runs the unit tests and lint on every pull request, builds the agent image with an empty stand-in for sourced-review, and fails when total coverage drops below `MIN_COVERAGE` in `.github/workflows/ci.yml`.
+Skip once with `--no-verify`. CI still runs the unit tests and lint on every pull request, builds the agent image with an empty stand-in for sourced-review, builds and checks the job base image, and fails when total coverage drops below `MIN_COVERAGE` in `.github/workflows/ci.yml`.
 
 `make docker-push` scans the image with Trivy (`make docker-scan`) before pushing, and stops on HIGH or CRITICAL vulnerabilities that have a fix.
 
@@ -1550,6 +1595,8 @@ Run the basic unit tests:
 go test ./pkg/... ./internal/... -v
 ```
 
+Add `-short` to skip the review runner tests, which run real git over HTTP and the runner script. CI runs them in a separate step.
+
 ### Integration Tests
 
 The project includes comprehensive integration tests that:
@@ -1585,6 +1632,12 @@ go test -v ./test/integration -run TestConsulDiscoveryAndBuildWorkflow -timeout 
 
 ```bash
 AGENT_TEST_CONFIG=/path/to/agent-job.yaml go test -v ./test/integration -run TestAgentWorkflow -timeout 130m
+```
+
+`TestReviewWorkflow` does the same for a review job. It is skipped unless `REVIEW_TEST_CONFIG` names a job file, such as an edited copy of [examples/review-job.yaml](examples/review-job.yaml). It uploads a report to the S3 destination in that file.
+
+```bash
+REVIEW_TEST_CONFIG=/path/to/review-job.yaml go test -v ./test/integration -run TestReviewWorkflow -timeout 130m
 ```
 
 **Test Output:**

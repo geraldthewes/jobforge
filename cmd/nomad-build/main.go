@@ -447,7 +447,8 @@ func handleSubmitJob(c *client.Client, args []string) error {
 	}
 
 	// Check for unpushed commits unless --no-git-check is specified
-	if !noGitCheck && jobConfig.RepoURL != "" {
+	// A pull request review does not depend on the local branch.
+	if !noGitCheck && jobConfig.RepoURL != "" && !jobConfig.IsPullRequestReview() {
 		if err := checkAndWarnUnpushedCommits(jobConfig, failOnGitCheck); err != nil {
 			return err
 		}
@@ -489,7 +490,7 @@ func handleSubmitJob(c *client.Client, args []string) error {
 		entry := history.HistoryEntry{
 			JobID:     response.JobID,
 			Branch:    extractBranchFromConfig(*jobConfig),
-			GitRef:    jobConfig.GitRef,
+			GitRef:    jobConfig.SourceRef(),
 			Timestamp: submissionTime,
 			Status:    types.StatusPending,
 			ImageTags: jobConfig.ImageTags,
@@ -519,17 +520,18 @@ func handleSubmitJob(c *client.Client, args []string) error {
 
 // extractBranchFromConfig extracts branch from job config
 func extractBranchFromConfig(config types.JobConfig) string {
-	if config.GitRef == "" {
+	ref := config.SourceRef()
+	if ref == "" {
 		return "unknown"
 	}
 	// Handle common patterns
-	if strings.HasPrefix(config.GitRef, "refs/heads/") {
-		return strings.TrimPrefix(config.GitRef, "refs/heads/")
+	if strings.HasPrefix(ref, "refs/heads/") {
+		return strings.TrimPrefix(ref, "refs/heads/")
 	}
-	if strings.HasPrefix(config.GitRef, "refs/tags/") {
-		return strings.TrimPrefix(config.GitRef, "refs/tags/")
+	if strings.HasPrefix(ref, "refs/tags/") {
+		return strings.TrimPrefix(ref, "refs/tags/")
 	}
-	return config.GitRef
+	return ref
 }
 
 // parseConfigData parses config data as YAML
@@ -1336,7 +1338,7 @@ func writeCompleteHistory(jobID string, serviceURL string, historyMgr *history.M
 	entry := history.HistoryEntry{
 		JobID:     jobID,
 		Branch:    extractBranchFromConfig(job.Config),
-		GitRef:    job.Config.GitRef,
+		GitRef:    job.Config.SourceRef(),
 		Timestamp: submissionTime,
 		Status:    job.Status,
 		Duration:  duration,

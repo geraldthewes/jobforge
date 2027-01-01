@@ -206,7 +206,7 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		"remote_addr": r.RemoteAddr,
 		"kind":        req.JobConfig.Kind,
 		"owner":       req.JobConfig.Owner,
-		"git_ref":     req.JobConfig.GitRef,
+		"git_ref":     req.JobConfig.SourceRef(),
 		"image_name":  req.JobConfig.ImageName,
 	}).Debug("Submit job request details")
 
@@ -905,7 +905,23 @@ func (s *Server) backgroundJobMonitor(ctx context.Context) {
 					oldStatus := freshJob.Status
 					oldPhase := freshJob.CurrentPhase
 
-					if nomad.JobExceededTimeout(freshJob, time.Now()) {
+					timedOut := nomad.JobExceededTimeout(freshJob, time.Now())
+					if timedOut && freshJob.Config.IsSourcedReview() {
+						// The review can be finished with a result that was not read yet.
+						// This refresh reads it or gives up, so only a job that still
+						// runs needs the kill below.
+						if _, err := s.refreshLockedJob(freshJob); err != nil {
+							s.logger.WithError(err).WithField("job_id", freshJob.ID).Warn("Failed to update review job at its timeout")
+						}
+						if freshJob.Status.IsTerminal() {
+							unlock()
+							continue
+						}
+						oldStatus = freshJob.Status
+						oldPhase = freshJob.CurrentPhase
+					}
+
+					if timedOut {
 						s.logger.WithFields(logrus.Fields{
 							"job_id": freshJob.ID,
 							"status": freshJob.Status,
@@ -1366,11 +1382,18 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 	if err := validateAgentRepoURL(config.RepoURL); err != nil {
 		return err
 	}
-	if config.GitRef == "" {
+	if config.SourceRef() == "" {
 		return fmt.Errorf("git_ref is required")
 	}
 	if config.Agent == nil {
 		return fmt.Errorf("agent configuration is required when kind is agent")
+	}
+	switch config.Agent.Type {
+	case "":
+	case types.AgentTypeSourcedReview:
+		return validateReviewJobConfig(config)
+	default:
+		return fmt.Errorf("agent.type must be %q, or omitted for the combined pipeline", types.AgentTypeSourcedReview)
 	}
 	agent := config.Agent
 	hasTask := strings.TrimSpace(agent.Task) != ""
@@ -1437,6 +1460,74 @@ func validateAgentJobConfig(config *types.JobConfig) error {
 	}
 
 	types.ApplyAgentDefaults(config)
+	return nil
+}
+
+// validateReviewJobConfig validates what validateAgentJobConfig has not yet
+// checked for a review-only job.
+func validateReviewJobConfig(config *types.JobConfig) error {
+	agent := config.Agent
+	review := config.Review
+	if review == nil {
+		review = &types.ReviewConfig{}
+	}
+	if strings.TrimSpace(agent.Image) == "" {
+		return fmt.Errorf("agent.image is required")
+	}
+	if review.PR != 0 {
+		if err := validateReviewPR(config); err != nil {
+			return err
+		}
+	}
+	if review.Publish == nil || strings.TrimSpace(review.Publish.Bucket) == "" {
+		return fmt.Errorf("review.publish.bucket is required when agent.type is %s", agent.Type)
+	}
+	if strings.ContainsAny(review.Publish.Bucket, "/: ") {
+		return fmt.Errorf("review.publish.bucket must be a bucket name without a path; use review.publish.prefix")
+	}
+	if strings.Trim(review.Publish.Prefix, "/ ") == "" {
+		return fmt.Errorf("review.publish.prefix is required when agent.type is %s", agent.Type)
+	}
+	if agent.Timeout.Std() < 0 {
+		return fmt.Errorf("agent.timeout must not be negative; zero uses the default 60m")
+	}
+	for _, field := range []struct {
+		name string
+		set  bool
+	}{
+		{"output", config.Output != nil},
+		{"agent.task_path", agent.TaskPath != ""},
+		{"agent.cli", agent.CLI != ""},
+		{"agent.model", agent.Model != ""},
+		{"agent.command_template", agent.CommandTemplate != ""},
+		{"agent.step_timeout", agent.StepTimeout != nil},
+		{"agent.follow_up_build", agent.FollowUpBuild != nil},
+		{"review.connection", review.Connection != types.ReviewConnection{}},
+		{"review.check", review.Check != ""},
+		{"review.fix_on", len(review.FixOn.Dispositions) > 0 || review.FixOn.BlocksMerge != nil || len(review.FixOn.Severities) > 0},
+		{"review.on_insufficient_evidence", review.OnInsufficientEvidence != ""},
+		{"review.max_iterations", review.MaxIterations != 0},
+		{"review.catalog_root", review.CatalogRoot != ""},
+	} {
+		if field.set {
+			return fmt.Errorf("%s is not supported when agent.type is %s", field.name, agent.Type)
+		}
+	}
+	return validateVaultSecrets("agent", agent.VaultSecrets, agent.VaultPolicies)
+}
+
+// validateReviewPR checks a review job that names a pull request.
+func validateReviewPR(config *types.JobConfig) error {
+	if config.Review.PR < 0 {
+		return fmt.Errorf("review.pr must be a pull request number")
+	}
+	if config.GitRef != "" || config.Review.Base != "" {
+		return fmt.Errorf("review.pr replaces git_ref and review.base; remove them")
+	}
+	// sourced-review reads and fetches pull requests over https from GitHub only.
+	if repo, err := url.Parse(config.RepoURL); err != nil || repo.Scheme != "https" || !strings.EqualFold(repo.Host, "github.com") {
+		return fmt.Errorf("review.pr requires an https://github.com repository; for another git host use git_ref and review.base")
+	}
 	return nil
 }
 
@@ -1943,7 +2034,7 @@ func (s *Server) sendWebhook(job *types.Job, event types.WebhookEvent) {
 		Timestamp: time.Now(),
 		Owner:     job.Config.Owner,
 		RepoURL:   job.Config.RepoURL,
-		GitRef:    job.Config.GitRef,
+		GitRef:    job.Config.SourceRef(),
 		ImageName: job.Config.ImageName,
 		ImageTags: job.Config.ImageTags,
 		Phase:     job.CurrentPhase,
@@ -1954,7 +2045,9 @@ func (s *Server) sendWebhook(job *types.Job, event types.WebhookEvent) {
 		payload.PRURL = job.AgentResult.PRURL
 		payload.Verdict = job.AgentResult.Verdict
 		payload.Iterations = job.AgentResult.Iterations
-		payload.FindingsCount = job.AgentResult.FindingsCount
+		payload.FindingsCount = &job.AgentResult.FindingsCount
+		payload.RunID = job.AgentResult.RunID
+		payload.S3URI = job.AgentResult.S3URI
 	}
 
 	// Calculate duration using job start/end times

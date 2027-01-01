@@ -1,10 +1,16 @@
 package types
 
+import "fmt"
+
 // Job kind values. Empty kind is treated as a build job.
 const (
 	JobKindBuild = "build"
 	JobKindAgent = "agent"
 )
+
+// AgentTypeSourcedReview is the agent.type of a review-only job. An empty type is
+// the combined pipeline: implement, review, fix, push, open a pull request.
+const AgentTypeSourcedReview = "sourced-review"
 
 // AgentStatusChangesRequired is the runner status when the last review still
 // requires changes. The branch and pull request exist, but must not be built.
@@ -16,14 +22,24 @@ type AgentResult struct {
 	PRURL             string `json:"pr_url,omitempty"`
 	Verdict           string `json:"verdict,omitempty"`
 	Iterations        int    `json:"iterations,omitempty"`
-	FindingsCount     int    `json:"findings_count,omitempty"`
+	FindingsCount     int    `json:"findings_count"`
 	Status            string `json:"status,omitempty"`
 	DockerfilePresent bool   `json:"dockerfile_present,omitempty"`
+
+	// RunID is the sourced-review run. Only review jobs set it.
+	RunID string `json:"run_id,omitempty"`
+	// S3URI is where a review job put its report.
+	S3URI string `json:"s3_uri,omitempty"`
+	// Error names the step that failed and why.
+	Error string `json:"error,omitempty"`
 }
 
 // AgentConfig configures a one-allocation coding-agent job.
 type AgentConfig struct {
-	// Task is the instruction text. Mutually exclusive with TaskPath.
+	// Type selects the runner: empty for the combined pipeline, or "sourced-review".
+	Type string `json:"type,omitempty" yaml:"type,omitempty"`
+	// Task is the instruction text. Mutually exclusive with TaskPath. A review
+	// job passes it to sourced-review as the optional operator note.
 	Task string `json:"task,omitempty" yaml:"task,omitempty"`
 	// TaskPath is a path inside the cloned repository whose contents are the task.
 	TaskPath string `json:"task_path,omitempty" yaml:"task_path,omitempty"`
@@ -79,6 +95,20 @@ type ReviewConfig struct {
 	// CatalogRoot is the sourced-review checkout that contains catalog/.
 	// It overrides the image default (/opt/sourced-review).
 	CatalogRoot string `json:"catalog_root,omitempty" yaml:"catalog_root,omitempty"`
+	// PR is the GitHub pull request that a review job reviews. It replaces the
+	// job's GitRef and Base.
+	PR int `json:"pr,omitempty" yaml:"pr,omitempty"`
+	// Publish is where a review job (agent.type: sourced-review) puts its report.
+	Publish *ReviewPublish `json:"publish,omitempty" yaml:"publish,omitempty"`
+}
+
+// ReviewPublish is the S3 destination of a review job. The report is written to
+// s3://Bucket/Prefix/<run id>/.
+type ReviewPublish struct {
+	// Bucket is the S3 bucket name.
+	Bucket string `json:"bucket" yaml:"bucket"`
+	// Prefix is the key prefix in Bucket. Slashes around it are ignored.
+	Prefix string `json:"prefix" yaml:"prefix"`
 }
 
 // ReviewConnection is the non-interactive sourced-review provider setup.
@@ -121,10 +151,29 @@ func (c *JobConfig) IsAgent() bool {
 	return c != nil && c.Kind == JobKindAgent
 }
 
-// ApplyAgentDefaults fills unset agent, review, and output fields.
+// IsSourcedReview reports whether the job only runs a review.
+func (c *JobConfig) IsSourcedReview() bool {
+	return c.IsAgent() && c.Agent != nil && c.Agent.Type == AgentTypeSourcedReview
+}
+
+// IsPullRequestReview reports whether the job reviews a GitHub pull request.
+func (c *JobConfig) IsPullRequestReview() bool {
+	return c.IsSourcedReview() && c.Review != nil && c.Review.PR != 0
+}
+
+// SourceRef names what the job works on: its git_ref, or the ref that GitHub
+// keeps for the pull request of a review job.
+func (c *JobConfig) SourceRef() string {
+	if c.IsPullRequestReview() {
+		return fmt.Sprintf("pull/%d/head", c.Review.PR)
+	}
+	return c.GitRef
+}
+
+// ApplyAgentDefaults fills unset agent, review, and output fields of a combined job.
 // It does not invent required values such as the task, image, or provider.
 func ApplyAgentDefaults(config *JobConfig) {
-	if config == nil || !config.IsAgent() || config.Agent == nil {
+	if config == nil || !config.IsAgent() || config.Agent == nil || config.IsSourcedReview() {
 		return
 	}
 	if config.Agent.CLI == "" {

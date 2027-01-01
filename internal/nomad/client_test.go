@@ -23,6 +23,7 @@ func (fakeLocks) ReleaseLock(string, string) error { return nil }
 func (fakeLocks) GenerateImageLockKey(registryURL, imageName, branch string) string {
 	return "image-" + imageName
 }
+func (fakeLocks) GetConfiguration(string) (string, error) { return "{}", nil }
 
 func TestCreateJobRoutesByKind(t *testing.T) {
 	var registered string
@@ -64,7 +65,7 @@ func TestCreateJobRoutesByKind(t *testing.T) {
 			wantLock:   "agent-github-com-example-service-main",
 		},
 		{
-			name: "empty kind",
+			name: "empty_kind",
 			config: types.JobConfig{
 				RepoURL: "https://github.com/example/service.git", GitRef: "main",
 				DockerfilePath: "Dockerfile", ImageName: "service", RegistryURL: "registry.example/service",

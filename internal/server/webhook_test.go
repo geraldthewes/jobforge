@@ -99,7 +99,7 @@ func TestHandleJobStatusChangeEvents(t *testing.T) {
 				case payload := <-received:
 					events = append(events, payload.Event)
 					if tt.kind == types.JobKindAgent && (payload.ResultBranch != result.Branch || payload.PRURL != result.PRURL ||
-						payload.Verdict != result.Verdict || payload.Iterations != result.Iterations || payload.FindingsCount != result.FindingsCount) {
+						payload.Verdict != result.Verdict || payload.Iterations != result.Iterations || payload.FindingsCount == nil || *payload.FindingsCount != result.FindingsCount) {
 						t.Errorf("%s payload = %+v, want the fields of %+v", payload.Event, payload, result)
 					}
 					continue

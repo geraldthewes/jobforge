@@ -1,8 +1,9 @@
 name: CI
 
-# Unit tests, lint and a check that the agent image builds. Images are built for
-# use and deployed locally with `make docker-push`, `make agent-push` and
-# `make nomad-restart`; test/integration runs against the deployed service.
+# Unit tests, lint and checks that the agent and job base images build. Images are
+# built for use and deployed locally with `make docker-push`, `make agent-push`,
+# `make job-base-push` and `make nomad-restart`; test/integration runs against the
+# deployed service.
 on:
   push:
     branches: [ main ]
@@ -28,8 +29,12 @@ jobs:
 
     - name: Run tests
       run: >-
-        go test -race -coverprofile=coverage.out -coverpkg=./cmd/...,./internal/...,./pkg/...
+        go test -race -short -coverprofile=coverage.out -coverpkg=./cmd/...,./internal/...,./pkg/...
         ./cmd/... ./internal/... ./pkg/... ./test/unit/...
+
+    # Without -short, this includes the review runner tests that "Run tests" skips.
+    - name: Run review runner tests
+      run: go test -race ./internal/nomad
 
     # The minimum is just below the measured total. Raise it when coverage grows.
     - name: Check coverage
@@ -74,3 +79,14 @@ jobs:
 
     - name: Build the image
       run: docker build -f deploy/agent/Dockerfile -t jobforge-agent:ci agent-context
+
+  job-base-image:
+    name: Build Job Base Image
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Build and check the image
+      run: make job-base-build
