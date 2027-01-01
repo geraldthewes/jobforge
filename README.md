@@ -88,6 +88,8 @@ It needs:
 
 The job succeeds when the review finished and its report is in S3, whatever the verdict. If the clone, the review or the upload fails, the job fails, and its error names the step. See [Review jobs](docs/JobSpec.md#review-jobs) for the fields, a sample, and the secrets.
 
+The reviewed branch's own check commands run in the container that holds the git token and the S3 keys. Review only branches you trust, and use short-lived credentials with the least access: a read-only git token, and S3 keys that can write only below the publish prefix.
+
 ### Job base image
 
 `jobforge-job-base` is the runtime to build agent job images from. [deploy/job-base/Dockerfile](deploy/job-base/Dockerfile) holds bash, git, curl, jq, GNU `timeout`, CA certificates, Python, the unprivileged user `agent` (uid 1000), and the directories `/work` and `/alloc`, which that user can write. It has no coding agent, sourced-review, git-host CLI, cluster config or credentials. The combined agent image above does not use it.

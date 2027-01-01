@@ -310,6 +310,42 @@ func TestReviewRunnerCredentials(t *testing.T) {
 	}
 }
 
+// A branch review needs no git token after the clone, unless the review config
+// names its variable as a model credential.
+func TestReviewRunnerDropsGitTokenAfterClone(t *testing.T) {
+	const token = "to/k@n:1$x"
+	const stub = `env > "$ROOT/sr-env"; echo '` + finishedReview + `'`
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GITEA_TOKEN", "GIT_TOKEN", "GIT_PASSWORD"} {
+		t.Run(name, func(t *testing.T) {
+			r := runReview(t, token, name+"="+token, "AWS_ACCESS_KEY_ID=s3-key", "SR_STUB="+stub)
+			if r.err != nil {
+				t.Fatalf("%v\n%s", r.err, r.out)
+			}
+			env := r.read(t, "sr-env")
+			if strings.Contains(env, token) {
+				t.Errorf("sourced-review's environment has the git token in %s", name)
+			}
+			if !strings.Contains(env, "AWS_ACCESS_KEY_ID=s3-key\n") {
+				t.Error("sourced-review's environment lacks the S3 key")
+			}
+		})
+	}
+	t.Run("model credential", func(t *testing.T) {
+		secrets := t.TempDir()
+		config := `{"connections":{"primary":{"provider":"openai","credential_env":"GITHUB_TOKEN"}}}`
+		if err := os.WriteFile(filepath.Join(secrets, "sourced-review.json"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := runReview(t, token, "GH_TOKEN="+token, "GITHUB_TOKEN=model-key", "NOMAD_SECRETS_DIR="+secrets, "SR_STUB="+stub)
+		if r.err != nil {
+			t.Fatalf("%v\n%s", r.err, r.out)
+		}
+		if env := r.read(t, "sr-env"); !strings.Contains(env, "GITHUB_TOKEN=model-key\n") || strings.Contains(env, token) {
+			t.Error("sourced-review's environment must have the model credential and not the git token")
+		}
+	})
+}
+
 func TestReviewRunnerStopsAtTimeout(t *testing.T) {
 	start := time.Now()
 	r := runReview(t, "", "AGENT_TIMEOUT=2", "SR_STUB=sleep 30")
