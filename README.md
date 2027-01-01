@@ -1593,6 +1593,8 @@ Run the basic unit tests:
 go test ./pkg/... ./internal/... -v
 ```
 
+Add `-short` to skip the review runner tests, which run real git over HTTP and the runner script. CI runs them in a separate step.
+
 ### Integration Tests
 
 The project includes comprehensive integration tests that:

@@ -80,6 +80,9 @@ func serveGit(t *testing.T, root, password string) string {
 
 func runReview(t *testing.T, password string, extraEnv ...string) *reviewRun {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("runs real git over HTTP and the runner script")
+	}
 	for _, tool := range []string{"bash", "git", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
