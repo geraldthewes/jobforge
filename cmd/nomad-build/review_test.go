@@ -38,11 +38,11 @@ review:
   pr: 123
   publish: {bucket: my-reviews, prefix: jobforge}
 `), 0o600); err != nil {
-		t.Fatal(err)
+		t.Fatalf("os.WriteFile(%q): %v", job, err)
 	}
 
 	if err := handleSubmitJob(client.NewClient(ts.URL), []string{"--history", job}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("handleSubmitJob(--history %q): %v", job, err)
 	}
 	if got.JobConfig.Review == nil || got.JobConfig.Review.PR != 123 || got.JobConfig.GitRef != "" {
 		t.Errorf("submitted %+v, want review.pr 123 and no git_ref", got.JobConfig)
@@ -60,7 +60,7 @@ review:
 	for _, path := range files {
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("os.ReadFile(%q): %v", path, err)
 		}
 		if strings.Count(string(raw), "pull/123/head") != 2 || strings.Contains(string(raw), "unknown") {
 			t.Errorf("%s does not give the pull request as branch and git ref:\n%s", path, raw)
