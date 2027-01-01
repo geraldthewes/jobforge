@@ -29,8 +29,12 @@ jobs:
 
     - name: Run tests
       run: >-
-        go test -race -coverprofile=coverage.out -coverpkg=./cmd/...,./internal/...,./pkg/...
+        go test -race -short -coverprofile=coverage.out -coverpkg=./cmd/...,./internal/...,./pkg/...
         ./cmd/... ./internal/... ./pkg/... ./test/unit/...
+
+    # Without -short, this includes the review runner tests that "Run tests" skips.
+    - name: Run review runner tests
+      run: go test -race ./internal/nomad
 
     # The minimum is just below the measured total. Raise it when coverage grows.
     - name: Check coverage

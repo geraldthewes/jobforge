@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"nomad-mcp-builder/pkg/types"
 )
 
@@ -80,6 +82,9 @@ func serveGit(t *testing.T, root, password string) string {
 
 func runReview(t *testing.T, password string, extraEnv ...string) *reviewRun {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("runs real git over HTTP and the runner script")
+	}
 	for _, tool := range []string{"bash", "git", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
@@ -188,8 +193,8 @@ func TestReviewRunnerReportsResult(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := runReview(t, "", "SR_STUB="+tt.stub)
-			if r.err != nil || r.result != tt.want {
-				t.Errorf("result = %+v, error %v, want %+v\n%s", r.result, r.err, tt.want, r.out)
+			if diff := cmp.Diff(tt.want, r.result); r.err != nil || diff != "" {
+				t.Errorf("error %v, result mismatch (-want +got):\n%s\n%s", r.err, diff, r.out)
 			}
 			if !strings.Contains(r.out, `"findings_count":`) || !strings.Contains(r.out, "review progress") {
 				t.Errorf("output lacks the findings count or the review's progress:\n%s", r.out)
@@ -305,6 +310,42 @@ func TestReviewRunnerCredentials(t *testing.T) {
 	if r := runReview(t, token); r.err == nil || !strings.HasPrefix(r.result.Error, "clone failed") {
 		t.Errorf("private clone without a token: result %+v, error %v, want a failed clone", r.result, r.err)
 	}
+}
+
+// A branch review needs no git token after the clone, unless the review config
+// names its variable as a model credential.
+func TestReviewRunnerDropsGitTokenAfterClone(t *testing.T) {
+	const token = "to/k@n:1$x"
+	const stub = `env > "$ROOT/sr-env"; echo '` + finishedReview + `'`
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GITEA_TOKEN", "GIT_TOKEN", "GIT_PASSWORD"} {
+		t.Run(name, func(t *testing.T) {
+			r := runReview(t, token, name+"="+token, "AWS_ACCESS_KEY_ID=s3-key", "SR_STUB="+stub)
+			if r.err != nil {
+				t.Fatalf("%v\n%s", r.err, r.out)
+			}
+			env := r.read(t, "sr-env")
+			if strings.Contains(env, token) {
+				t.Errorf("sourced-review's environment has the git token in %s", name)
+			}
+			if !strings.Contains(env, "AWS_ACCESS_KEY_ID=s3-key\n") {
+				t.Error("sourced-review's environment lacks the S3 key")
+			}
+		})
+	}
+	t.Run("model credential", func(t *testing.T) {
+		secrets := t.TempDir()
+		config := `{"connections":{"primary":{"provider":"openai","credential_env":"GITHUB_TOKEN"}}}`
+		if err := os.WriteFile(filepath.Join(secrets, "sourced-review.json"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := runReview(t, token, "GH_TOKEN="+token, "GITHUB_TOKEN=model-key", "NOMAD_SECRETS_DIR="+secrets, "SR_STUB="+stub)
+		if r.err != nil {
+			t.Fatalf("%v\n%s", r.err, r.out)
+		}
+		if env := r.read(t, "sr-env"); !strings.Contains(env, "GITHUB_TOKEN=model-key\n") || strings.Contains(env, token) {
+			t.Error("sourced-review's environment must have the model credential and not the git token")
+		}
+	})
 }
 
 func TestReviewRunnerStopsAtTimeout(t *testing.T) {

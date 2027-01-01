@@ -2,6 +2,7 @@ package integration
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,7 +57,8 @@ func TestReviewWorkflow(t *testing.T) {
 	if assert.NotNil(t, final.Result, "Review job should store its result") {
 		assert.NotEmpty(t, final.Result.RunID)
 		assert.NotEmpty(t, final.Result.Verdict)
-		assert.Contains(t, final.Result.S3URI, "s3://"+jobConfig.Review.Publish.Bucket+"/")
+		publish := jobConfig.Review.Publish
+		assert.Contains(t, final.Result.S3URI, "s3://"+publish.Bucket+"/"+strings.Trim(publish.Prefix, "/")+"/")
 	}
 	logs, err := getJobLogs(serviceURL, jobID)
 	require.NoError(t, err, "Failed to retrieve review logs")

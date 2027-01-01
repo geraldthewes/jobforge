@@ -154,6 +154,15 @@ export SOURCED_REVIEW_CONFIG="${WORK_DIR}/sourced-review.json"
 export XDG_DATA_HOME="${WORK_DIR}/data"
 jq --arg root "${SOURCED_REVIEW_CATALOG_ROOT:-/opt/sourced-review}" '.catalog_root = $root' \
   "${NOMAD_SECRETS_DIR:-/secrets}/sourced-review.json" > "$SOURCED_REVIEW_CONFIG"
+if [ -z "$REVIEW_PR_URL" ]; then
+  # A branch review needs no git token after the clone, and sourced-review passes
+  # its environment to the reviewed branch's checks. Keep a variable that the
+  # config names as a model credential. This is no isolation: a check can still
+  # read this shell's initial environment in /proc.
+  for name in GH_TOKEN GITHUB_TOKEN GITEA_TOKEN GIT_TOKEN GIT_PASSWORD; do
+    jq -e --arg name "$name" 'any(.. | objects; .credential_env == $name)' "$SOURCED_REVIEW_CONFIG" >/dev/null || unset "$name"
+  done
+fi
 note=(--no-note)
 if [ -n "$NOTE_B64" ]; then
   base64 -d <<< "$NOTE_B64" > "${WORK_DIR}/note.md"

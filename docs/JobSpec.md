@@ -580,6 +580,15 @@ X-Webhook-Signature: sha256=<hmac-signature>  # If webhook_secret is configured
 | `error` | string | Error message (only present on failure) |
 | `logs` | object | Phase-specific logs (optional) |
 | `metrics` | object | Timing metrics for each phase (optional) |
+| `result_branch` | string | Work branch of a combined agent job. A failed job may not have pushed it |
+| `pr_url` | string | Pull request that a combined agent job opened |
+| `verdict` | string | Verdict of the last review |
+| `iterations` | number | Number of reviews in a combined agent job |
+| `findings_count` | number | Number of findings in a review job. In a combined agent job, the findings that matched `review.fix_on`, added up over all reviews |
+| `run_id` | string | sourced-review run of a [review job](#review-jobs) |
+| `s3_uri` | string | S3 location of a review job's report |
+
+The fields from `result_branch` on are only sent when an agent job has a result. They are left out when empty or 0, except `findings_count`, which is also sent when it is 0.
 
 **HMAC Signature Verification:**
 
@@ -800,7 +809,12 @@ review:
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` | Uploading the report. Add `AWS_SESSION_TOKEN` for temporary keys and `AWS_ENDPOINT_URL_S3` for an S3-compatible server. |
 | The `credential_env` names in the Consul config | Models that need an API key. |
 
-The container is a trust boundary. sourced-review runs the checks that the reviewed branch's own catalog defines, in the container that holds these secrets. Use credentials with the least access, and do not review branches from people you do not trust with them.
+The container is a trust boundary. sourced-review runs the checks that the reviewed branch's own catalog defines, in the container that holds these secrets. Those checks can read and send out the secrets, so:
+
+- Review only branches and pull requests from people you trust with these secrets.
+- Use short-lived credentials with the least access: a git token that can only read this repository, and S3 keys that can write only below `review.publish.prefix`.
+
+When it reviews a `git_ref`, the runner removes the git token variables in the table, and the `GIT_TOKEN` and `GIT_PASSWORD` that `git_credentials_path` sets, from the environment of sourced-review and its checks after the clone. It keeps a variable that the review config names as a `credential_env`. This only limits accidental exposure: a hostile check can still get the token from the runner's process. With `review.pr` the token stays, because sourced-review needs it.
 
 **Result.** Status moves through `AGENT_RUNNING` and `REVIEWING` to `SUCCEEDED` or `FAILED`. The status response has the result, and webhooks carry the same `run_id`, `verdict`, `findings_count` and `s3_uri`:
 
