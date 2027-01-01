@@ -580,6 +580,15 @@ X-Webhook-Signature: sha256=<hmac-signature>  # If webhook_secret is configured
 | `error` | string | Error message (only present on failure) |
 | `logs` | object | Phase-specific logs (optional) |
 | `metrics` | object | Timing metrics for each phase (optional) |
+| `result_branch` | string | Work branch of a combined agent job. A failed job may not have pushed it |
+| `pr_url` | string | Pull request that a combined agent job opened |
+| `verdict` | string | Verdict of the last review |
+| `iterations` | number | Number of reviews in a combined agent job |
+| `findings_count` | number | Number of findings in a review job. In a combined agent job, the findings that matched `review.fix_on`, added up over all reviews |
+| `run_id` | string | sourced-review run of a [review job](#review-jobs) |
+| `s3_uri` | string | S3 location of a review job's report |
+
+The fields from `result_branch` on are only sent when an agent job has a result. They are left out when empty or 0, except `findings_count`, which is also sent when it is 0.
 
 **HMAC Signature Verification:**
 
