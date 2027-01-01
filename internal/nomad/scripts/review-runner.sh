@@ -26,6 +26,9 @@ exec 3>&1
 
 on_exit() {
   local rc=$?
+  # A subshell that is killed just after it started still has this trap. Only the
+  # runner itself reports, because the last result line counts.
+  [ "$BASHPID" = "$$" ] || exit "$rc"
   trap - TERM
   if [ -n "$WATCHDOG_PID" ]; then
     kill "$WATCHDOG_PID" 2>/dev/null || true

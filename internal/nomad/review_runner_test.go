@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -356,6 +357,56 @@ func TestReviewRunnerStopsAtTimeout(t *testing.T) {
 	}
 	if took := time.Since(start); took > 15*time.Second {
 		t.Errorf("the runner took %s to stop", took)
+	}
+}
+
+// A setup failure stops the watchdog right after it started. The watchdog must not
+// run the runner's exit trap and print a second result, which would replace the
+// error. That is a race, so many runs compete for the CPU.
+func TestReviewRunnerPrintsOneResult(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the runner script many times")
+	}
+	for _, tool := range []string{"bash", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	tools := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tools, "gh"), []byte("#!/bin/bash\n"), 0o755); err != nil {
+		t.Fatalf("write the gh stub: %v", err)
+	}
+	const runs = 200
+	outputs := make(chan string, runs)
+	slots := make(chan struct{}, 4*runtime.NumCPU())
+	for range runs {
+		go func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			cmd := exec.Command("bash", "scripts/review-runner.sh")
+			cmd.Env = []string{
+				"PATH=" + tools + ":" + os.Getenv("PATH"), "JOBFORGE_WORK_DIR=" + tools, "AGENT_TIMEOUT=5",
+				"JOB_ID=job-123", "REPO_URL=https://github.com/example/service.git", "GIT_REF=pull/7/head",
+				"REVIEW_PR_URL=https://github.com/example/service/pull/7",
+			}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // the watchdog signals the group
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				out = append(out, "the runner exited 0"...)
+			}
+			outputs <- string(out)
+		}()
+	}
+	bad := 0
+	var example string
+	for range runs {
+		out := <-outputs
+		if strings.Count(out, "JOBFORGE_RESULT ") != 1 || !strings.Contains(out, `"error":"setup failed: `) || strings.Contains(out, "exited 0") {
+			bad, example = bad+1, out
+		}
+	}
+	if bad > 0 {
+		t.Errorf("%d of %d runs did not fail with one result that has the error, for example:\n%s", bad, runs, example)
 	}
 }
 
