@@ -26,8 +26,9 @@ type AgentResult struct {
 	Status            string `json:"status,omitempty"`
 	DockerfilePresent bool   `json:"dockerfile_present,omitempty"`
 
-	// Set by review jobs. The report is in S3 under S3URI.
+	// RunID is the sourced-review run. Only review jobs set it.
 	RunID string `json:"run_id,omitempty"`
+	// S3URI is where a review job put its report.
 	S3URI string `json:"s3_uri,omitempty"`
 	// Error names the step that failed and why.
 	Error string `json:"error,omitempty"`
@@ -104,7 +105,9 @@ type ReviewConfig struct {
 // ReviewPublish is the S3 destination of a review job. The report is written to
 // s3://Bucket/Prefix/<run id>/.
 type ReviewPublish struct {
+	// Bucket is the S3 bucket name.
 	Bucket string `json:"bucket" yaml:"bucket"`
+	// Prefix is the key prefix in Bucket. Slashes around it are ignored.
 	Prefix string `json:"prefix" yaml:"prefix"`
 }
 
