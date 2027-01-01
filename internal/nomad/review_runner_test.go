@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"nomad-mcp-builder/pkg/types"
 )
 
@@ -191,8 +193,8 @@ func TestReviewRunnerReportsResult(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := runReview(t, "", "SR_STUB="+tt.stub)
-			if r.err != nil || r.result != tt.want {
-				t.Errorf("result = %+v, error %v, want %+v\n%s", r.result, r.err, tt.want, r.out)
+			if diff := cmp.Diff(tt.want, r.result); r.err != nil || diff != "" {
+				t.Errorf("error %v, result mismatch (-want +got):\n%s\n%s", r.err, diff, r.out)
 			}
 			if !strings.Contains(r.out, `"findings_count":`) || !strings.Contains(r.out, "review progress") {
 				t.Errorf("output lacks the findings count or the review's progress:\n%s", r.out)
